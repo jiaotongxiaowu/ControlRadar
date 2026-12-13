@@ -3,8 +3,8 @@ use crate::copy;
 use crate::error::AppError;
 use crate::library;
 use crate::models::{
-    self, AppStateDto, CopyTaskDto, ProjectDto, ProjectTemplateDto, StoryboardDto, SwitchTaskDto,
-    WorkspaceContentDto, WorkspaceDto,
+    self, AppStateDto, AssetLibraryDto, CopyTaskDto, ProjectDto, ProjectTemplateDto, StoryboardDto,
+    SwitchTaskDto, WorkspaceContentDto, WorkspaceDto,
 };
 use crate::templates;
 use crate::transfer;
@@ -135,6 +135,25 @@ pub fn list_project_cards(
         .allow_directory(&board.project_path, true)
         .map_err(|err| AppError::new("IO_ERROR", format!("注册图片目录失败：{err}")))?;
     Ok(board)
+}
+
+#[tauri::command]
+pub fn list_assets(app: AppHandle, workspace_name: String) -> Result<AssetLibraryDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    let data = library::list_assets(&root, &workspace_name)?;
+    // 资产页要显示封面与试听音频，放开当前工作区的 asset protocol 读取。
+    app.asset_protocol_scope()
+        .allow_directory(&data.workspace_path, true)
+        .map_err(|err| AppError::new("IO_ERROR", format!("注册资产目录失败：{err}")))?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub fn init_asset_dirs(app: AppHandle, workspace_name: String) -> Result<(), AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    library::init_asset_dirs(&root, &workspace_name)
 }
 
 #[tauri::command]

@@ -95,6 +95,34 @@ pub struct AppStateDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AssetDto {
+    pub name: String,
+    pub path: String,
+    pub category: String,
+    pub source: String,
+    pub project_name: Option<String>,
+    pub dir_name: String,
+    pub kind: String,
+    pub file_count: u64,
+    pub size_bytes: u64,
+    pub modified_at: u64,
+    pub cover_path: Option<String>,
+    pub is_audio: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetLibraryDto {
+    pub workspace_name: String,
+    pub workspace_path: String,
+    pub shared_path: String,
+    pub has_shared: bool,
+    pub assets: Vec<AssetDto>,
+    pub scanned_projects: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoryboardCardDto {
     pub name: String,
     pub path: String,

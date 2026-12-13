@@ -29,8 +29,8 @@ pub const TEMPLATES: [Template; 4] = [
     Template {
         id: "comic",
         name: "漫剧模板",
-        description: "剧本.md + 分镜 / 角色 / 场景 / 配音 / 字幕 / 成片",
-        dirs: &["分镜", "角色", "场景", "配音", "字幕", "成片"],
+        description: "剧本.md + 分镜 / 角色 / 场景 / 音乐 / 人声 / 字幕 / 成片",
+        dirs: &["分镜", "角色", "场景", "音乐", "人声", "字幕", "成片"],
         files: &[("剧本.md", "# 剧本\n")],
     },
     Template {
@@ -105,6 +105,19 @@ mod tests {
         }
         let outline = fs::read_to_string(dir.join("大纲.md")).expect("outline");
         assert!(outline.starts_with("# 大纲"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn comic_template_creates_asset_directories() {
+        let dir = temp_dir("comic");
+        let template = find("comic").expect("comic");
+        apply(template, &dir).expect("apply");
+
+        for name in ["分镜", "角色", "场景", "音乐", "人声", "字幕", "成片"] {
+            assert!(dir.join(name).is_dir(), "{name} missing");
+        }
+        assert!(!dir.join("配音").exists(), "漫剧模板应使用人声目录");
         let _ = fs::remove_dir_all(&dir);
     }
 

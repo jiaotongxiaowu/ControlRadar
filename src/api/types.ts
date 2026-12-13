@@ -19,6 +19,34 @@ export interface WorkspaceContentDto {
   hasLegacyLayout: boolean;
 }
 
+export type AssetCategory = "角色" | "场景" | "音乐" | "人声";
+
+export type AssetSource = "shared" | "project";
+
+export interface AssetDto {
+  name: string;
+  path: string;
+  category: AssetCategory;
+  source: AssetSource;
+  projectName: string | null;
+  dirName: string;
+  kind: "folder" | "file";
+  fileCount: number;
+  sizeBytes: number;
+  modifiedAt: number;
+  coverPath: string | null;
+  isAudio: boolean;
+}
+
+export interface AssetLibraryDto {
+  workspaceName: string;
+  workspacePath: string;
+  sharedPath: string;
+  hasShared: boolean;
+  assets: AssetDto[];
+  scannedProjects: number;
+}
+
 export interface StoryboardCardDto {
   name: string;
   path: string;

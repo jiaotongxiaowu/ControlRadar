@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use crate::models::{
-    self, ProjectDto, StoryboardCardDto, StoryboardDto, StoryboardSceneDto, WorkspaceContentDto,
-    WorkspaceDto,
+    self, AssetDto, AssetLibraryDto, ProjectDto, StoryboardCardDto, StoryboardDto,
+    StoryboardSceneDto, WorkspaceContentDto, WorkspaceDto,
 };
 use crate::scan;
 use crate::templates;
@@ -19,6 +19,17 @@ pub const STORYBOARD_DIR: &str = "分镜";
 pub const PROMPT_FILE: &str = "提示词.md";
 /// 卡片封面只认这些图片扩展名（不区分大小写）。
 const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+/// 工作区下的共享资产目录名；该名字保留，不作为项目展示。
+pub const ASSET_ROOT_DIR: &str = "资产";
+/// 资产分类 → 目录名；每类首个为当前约定，其余为旧项目兼容名。
+pub const ASSET_CATEGORIES: [(&str, &[&str]); 4] = [
+    ("角色", &["角色"]),
+    ("场景", &["场景"]),
+    ("音乐", &["音乐"]),
+    ("人声", &["人声", "配音"]),
+];
+/// 可在资产页直接试听的音频扩展名（不区分大小写）。
+const AUDIO_EXTS: [&str; 6] = ["mp3", "wav", "flac", "aac", "ogg", "m4a"];
 
 pub fn normalize_root(input: &str) -> Result<PathBuf, AppError> {
     let trimmed = input.trim();
@@ -125,6 +136,9 @@ pub fn workspace_content(
 
     for project_path in list_subdirs(&workspace_path) {
         let name = file_name(&project_path);
+        if name == ASSET_ROOT_DIR {
+            continue;
+        }
         if LEGACY_TYPES.contains(&name.as_str()) {
             legacy_count += 1;
         }
@@ -161,6 +175,12 @@ pub fn create_project(
 ) -> Result<ProjectDto, AppError> {
     let workspace_name = validate_folder_name(raw_workspace)?;
     let project_name = validate_folder_name(raw_project)?;
+    if project_name == ASSET_ROOT_DIR {
+        return Err(AppError::new(
+            "INVALID_NAME",
+            "「资产」是资产库保留目录名，请换一个项目名称",
+        ));
+    }
     let template = templates::find(template_id)
         .ok_or_else(|| AppError::new("TEMPLATE_NOT_FOUND", "项目模板不存在"))?;
     let workspace_path = root.join(&workspace_name);
@@ -244,6 +264,142 @@ pub fn project_storyboard(
     })
 }
 
+pub fn list_assets(root: &Path, raw_workspace: &str) -> Result<AssetLibraryDto, AppError> {
+    let workspace_name = validate_folder_name(raw_workspace)?;
+    let workspace_path = root.join(&workspace_name);
+
+    if !workspace_path.is_dir() {
+        return Err(AppError::new("WORKSPACE_NOT_FOUND", "工作区不存在"));
+    }
+
+    let shared_path = workspace_path.join(ASSET_ROOT_DIR);
+    let has_shared = shared_path.is_dir();
+    let mut assets = Vec::new();
+
+    if has_shared {
+        collect_category_assets(&shared_path, "shared", None, &mut assets);
+    }
+
+    let mut scanned_projects = 0;
+    for project_path in list_subdirs(&workspace_path) {
+        let project_name = file_name(&project_path);
+        if project_name == ASSET_ROOT_DIR {
+            continue;
+        }
+        scanned_projects += 1;
+        collect_category_assets(&project_path, "project", Some(&project_name), &mut assets);
+    }
+
+    Ok(AssetLibraryDto {
+        workspace_name,
+        workspace_path: workspace_path.to_string_lossy().to_string(),
+        shared_path: shared_path.to_string_lossy().to_string(),
+        has_shared,
+        assets,
+        scanned_projects,
+    })
+}
+
+/// 只建当前约定的四个分类目录；旧名（配音）不主动创建。
+pub fn init_asset_dirs(root: &Path, raw_workspace: &str) -> Result<(), AppError> {
+    let workspace_name = validate_folder_name(raw_workspace)?;
+    let workspace_path = root.join(&workspace_name);
+
+    if !workspace_path.is_dir() {
+        return Err(AppError::new("WORKSPACE_NOT_FOUND", "工作区不存在"));
+    }
+
+    for (_, dir_names) in ASSET_CATEGORIES {
+        let dir = workspace_path.join(ASSET_ROOT_DIR).join(dir_names[0]);
+        fs::create_dir_all(&dir)
+            .map_err(|err| AppError::new("IO_ERROR", format!("创建资产目录失败：{err}")))?;
+    }
+
+    Ok(())
+}
+
+fn collect_category_assets(
+    base: &Path,
+    source: &str,
+    project_name: Option<&str>,
+    out: &mut Vec<AssetDto>,
+) {
+    for (category, dir_names) in ASSET_CATEGORIES {
+        for dir_name in dir_names {
+            let dir = base.join(dir_name);
+            collect_assets(&dir, category, source, project_name, dir_name, out);
+        }
+    }
+}
+
+fn collect_assets(
+    dir: &Path,
+    category: &str,
+    source: &str,
+    project_name: Option<&str>,
+    dir_name: &str,
+    out: &mut Vec<AssetDto>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+
+    for path in paths {
+        let name = file_name(&path);
+        if name.is_empty() {
+            continue;
+        }
+        let Ok(metadata) = path.metadata() else {
+            continue;
+        };
+
+        let is_dir = metadata.is_dir();
+        let stat = if is_dir {
+            scan::scan_tree(&path).unwrap_or_default()
+        } else {
+            scan::ScanStat {
+                files: 1,
+                bytes: metadata.len(),
+            }
+        };
+        let cover = if is_dir {
+            find_cover(&path)
+        } else if is_image_file(&path) {
+            Some(path.clone())
+        } else {
+            None
+        };
+
+        out.push(AssetDto {
+            name,
+            path: path.to_string_lossy().to_string(),
+            category: category.to_string(),
+            source: source.to_string(),
+            project_name: project_name.map(str::to_string),
+            dir_name: dir_name.to_string(),
+            kind: if is_dir { "folder" } else { "file" }.to_string(),
+            file_count: stat.files,
+            size_bytes: stat.bytes,
+            modified_at: modified_ms(&path),
+            cover_path: cover.map(|cover| cover.to_string_lossy().to_string()),
+            is_audio: !is_dir && is_audio_file(&path),
+        });
+    }
+}
+
+fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| AUDIO_EXTS.contains(&ext.to_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
 pub fn save_card_prompt(
     root: &Path,
     raw_workspace: &str,
@@ -292,6 +448,12 @@ pub fn rename_project(
     let workspace_name = validate_folder_name(raw_workspace)?;
     let old_name = validate_folder_name(raw_old)?;
     let new_name = validate_folder_name(raw_new)?;
+    if new_name == ASSET_ROOT_DIR {
+        return Err(AppError::new(
+            "INVALID_NAME",
+            "「资产」是资产库保留目录名，请换一个项目名称",
+        ));
+    }
     let workspace_path = root.join(&workspace_name);
 
     if !workspace_path.is_dir() {
@@ -613,6 +775,152 @@ mod tests {
         let board = project_storyboard(&dir, "工作区A", "项目A").expect("board");
         assert!(!board.has_storyboard);
         assert!(board.scenes.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assets_scan_shared_and_project_directories() {
+        let dir = temp_root("assets-scan");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "漫剧A", "comic").expect("project");
+        let workspace_path = dir.join("工作区A");
+
+        let shared_character = workspace_path
+            .join(ASSET_ROOT_DIR)
+            .join("角色")
+            .join("小满");
+        fs::create_dir_all(&shared_character).expect("shared character");
+        fs::write(shared_character.join("立绘.png"), b"img").expect("image");
+        let shared_music = workspace_path.join(ASSET_ROOT_DIR).join("音乐");
+        fs::create_dir_all(&shared_music).expect("shared music");
+        fs::write(shared_music.join("主题曲.mp3"), b"aa").expect("theme song");
+
+        let project_path = workspace_path.join("漫剧A");
+        fs::write(project_path.join("场景").join("屋顶.png"), b"img").expect("scene");
+        fs::write(project_path.join("音乐").join("bgm.mp3"), b"aaa").expect("bgm");
+        fs::write(project_path.join("人声").join("旁白.mp3"), b"aaaa").expect("voice");
+
+        let library = list_assets(&dir, "工作区A").expect("assets");
+        assert!(library.has_shared);
+        assert_eq!(library.scanned_projects, 1);
+        assert_eq!(library.assets.len(), 5);
+
+        let character = library
+            .assets
+            .iter()
+            .find(|asset| asset.name == "小满")
+            .expect("shared character listed");
+        assert_eq!(character.category, "角色");
+        assert_eq!(character.source, "shared");
+        assert!(character.project_name.is_none());
+        assert_eq!(character.kind, "folder");
+        assert_eq!(character.file_count, 1);
+        assert!(character
+            .cover_path
+            .as_deref()
+            .is_some_and(|path| path.ends_with("立绘.png")));
+
+        let scene = library
+            .assets
+            .iter()
+            .find(|asset| asset.name == "屋顶.png")
+            .expect("project scene listed");
+        assert_eq!(scene.category, "场景");
+        assert_eq!(scene.source, "project");
+        assert_eq!(scene.project_name.as_deref(), Some("漫剧A"));
+        assert_eq!(scene.kind, "file");
+        assert_eq!(scene.cover_path.as_deref(), Some(scene.path.as_str()));
+        assert!(!scene.is_audio);
+
+        let voice = library
+            .assets
+            .iter()
+            .find(|asset| asset.name == "旁白.mp3")
+            .expect("voice listed");
+        assert_eq!(voice.category, "人声");
+        assert_eq!(voice.dir_name, "人声");
+        assert!(voice.is_audio);
+        assert!(voice.cover_path.is_none());
+
+        let music = library
+            .assets
+            .iter()
+            .find(|asset| asset.name == "主题曲.mp3")
+            .expect("shared music listed");
+        assert_eq!(music.category, "音乐");
+        assert_eq!(music.source, "shared");
+        assert!(music.is_audio);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_voice_directory_is_mapped_to_voice_category() {
+        let dir = temp_root("assets-legacy-voice");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "旧漫剧", "blank").expect("project");
+        let voice_dir = dir.join("工作区A").join("旧漫剧").join("配音");
+        fs::create_dir_all(&voice_dir).expect("legacy voice");
+        fs::write(voice_dir.join("台词.mp3"), b"x").expect("line");
+
+        let library = list_assets(&dir, "工作区A").expect("assets");
+        let asset = library
+            .assets
+            .iter()
+            .find(|asset| asset.name == "台词.mp3")
+            .expect("legacy voice listed");
+        assert_eq!(asset.category, "人声");
+        assert_eq!(asset.dir_name, "配音");
+        assert_eq!(asset.project_name.as_deref(), Some("旧漫剧"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_asset_dirs_creates_categories_and_is_hidden_from_projects() {
+        let dir = temp_root("assets-init");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+
+        init_asset_dirs(&dir, "工作区A").expect("init");
+        let shared = dir.join("工作区A").join(ASSET_ROOT_DIR);
+        for name in ["角色", "场景", "音乐", "人声"] {
+            assert!(shared.join(name).is_dir(), "{name} missing");
+        }
+        assert!(!shared.join("配音").exists(), "不应创建旧的配音目录");
+
+        init_asset_dirs(&dir, "工作区A").expect("idempotent");
+
+        let content = workspace_content(&dir, "工作区A").expect("content");
+        assert!(content.projects.is_empty(), "资产目录不应作为项目展示");
+        let library = list_assets(&dir, "工作区A").expect("assets");
+        assert!(library.has_shared);
+        assert!(library.assets.is_empty());
+        assert_eq!(library.scanned_projects, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asset_root_name_is_reserved_for_projects() {
+        let dir = temp_root("assets-reserved");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+
+        let error = create_project(&dir, "工作区A", ASSET_ROOT_DIR, "blank")
+            .expect_err("reserved name");
+        assert_eq!(error.code, "INVALID_NAME");
+
+        create_project(&dir, "工作区A", "项目A", "blank").expect("project");
+        let error = rename_project(&dir, "工作区A", "项目A", ASSET_ROOT_DIR)
+            .expect_err("reserved name");
+        assert_eq!(error.code, "INVALID_NAME");
+        assert!(dir.join("工作区A").join("项目A").is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assets_reject_missing_workspace() {
+        let dir = temp_root("assets-missing");
+        let error = list_assets(&dir, "不存在").expect_err("missing workspace");
+        assert_eq!(error.code, "WORKSPACE_NOT_FOUND");
+        let error = init_asset_dirs(&dir, "不存在").expect_err("missing workspace");
+        assert_eq!(error.code, "WORKSPACE_NOT_FOUND");
         let _ = fs::remove_dir_all(&dir);
     }
 

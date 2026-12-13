@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppStateDto,
+  AssetLibraryDto,
   CopyTaskDto,
   ProjectDto,
   ProjectTemplateDto,
@@ -83,6 +84,14 @@ export function saveCardPrompt(
     cardName,
     prompt,
   });
+}
+
+export function listAssets(workspaceName: string): Promise<AssetLibraryDto> {
+  return invoke<AssetLibraryDto>("list_assets", { workspaceName });
+}
+
+export function initAssetDirs(workspaceName: string): Promise<void> {
+  return invoke<void>("init_asset_dirs", { workspaceName });
 }
 
 export function migrateLegacyLayout(

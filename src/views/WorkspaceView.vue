@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { Modal, message } from "ant-design-vue";
 import {
+  AppstoreOutlined,
+  ArrowLeftOutlined,
   EditOutlined,
   FolderOpenOutlined,
   PlusOutlined,
@@ -21,6 +23,7 @@ import { openDirectory } from "../api/system";
 import { useLibraryStore } from "../stores/library";
 import { useProjectsStore } from "../stores/projects";
 import StoryboardPanel from "../components/StoryboardPanel.vue";
+import AssetLibraryView from "../components/AssetLibraryView.vue";
 
 const library = useLibraryStore();
 const projects = useProjectsStore();
@@ -59,6 +62,9 @@ const contextMenu = ref<{ x: number; y: number } | null>(null);
 const storyboardOpen = ref(false);
 const storyboardProject = ref<ProjectDto | null>(null);
 
+const activeView = ref<"projects" | "assets">("projects");
+const assetViewRef = ref<InstanceType<typeof AssetLibraryView> | null>(null);
+
 const templateDescription = computed(
   () =>
     templates.value.find((template) => template.id === projectTemplate.value)
@@ -70,6 +76,7 @@ watch(
   async (name) => {
     if (!name) {
       projects.reset();
+      activeView.value = "projects";
       return;
     }
     await projects.load(name);
@@ -113,6 +120,13 @@ async function refresh() {
   if (activeWorkspaceName.value) {
     await projects.load(activeWorkspaceName.value);
   }
+  if (activeView.value === "assets") {
+    await assetViewRef.value?.reload();
+  }
+}
+
+function toggleView() {
+  activeView.value = activeView.value === "projects" ? "assets" : "projects";
 }
 
 async function reloadProjects() {
@@ -125,7 +139,7 @@ function onContentContextMenu(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
   if (
     target?.closest(
-      ".project-card, .ant-empty, .ant-alert, .content-head, button, a, input, textarea",
+      ".project-card, .asset-card, .ant-empty, .ant-alert, .content-head, button, a, input, textarea",
     )
   ) {
     contextMenu.value = null;
@@ -144,6 +158,10 @@ function closeContextMenu() {
 
 function reloadFromContextMenu() {
   contextMenu.value = null;
+  if (activeView.value === "assets") {
+    void assetViewRef.value?.reload();
+    return;
+  }
   void refresh();
 }
 
@@ -569,6 +587,13 @@ function toError(cause: unknown): string {
         <span class="library-path" :title="library.appState?.libraryRoot ?? ''">
           库：{{ library.appState?.libraryRoot }}
         </span>
+        <a-button size="small" :disabled="!activeWorkspace" @click="toggleView">
+          <template #icon>
+            <ArrowLeftOutlined v-if="activeView === 'assets'" />
+            <AppstoreOutlined v-else />
+          </template>
+          {{ activeView === "assets" ? "返回项目" : "资产库" }}
+        </a-button>
         <a-button
           size="small"
           :disabled="library.switching || projects.copying"
@@ -650,7 +675,14 @@ function toError(cause: unknown): string {
       </a-layout-sider>
 
       <a-layout-content class="workspace-content" @contextmenu="onContentContextMenu">
-        <template v-if="activeWorkspace">
+        <AssetLibraryView
+          v-if="activeWorkspace && activeView === 'assets'"
+          ref="assetViewRef"
+          :workspace-name="activeWorkspace?.name ?? ''"
+          :workspace-path="activeWorkspace?.path ?? ''"
+        />
+
+        <template v-else-if="activeWorkspace">
           <div class="content-head">
             <div class="content-title">
               <a-typography-title :level="4" class="workspace-title">
@@ -762,7 +794,8 @@ function toError(cause: unknown): string {
     </a-layout>
 
     <a-layout-footer class="workspace-footer">
-      {{ workspaces.length }} 个工作区 · 项目以磁盘目录为准
+      {{ workspaces.length }} 个工作区 ·
+      {{ activeView === "assets" ? "资产以磁盘目录为准" : "项目以磁盘目录为准" }}
     </a-layout-footer>
 
     <a-modal

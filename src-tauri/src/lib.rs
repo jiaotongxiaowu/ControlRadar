@@ -25,6 +25,8 @@ pub fn run() {
             commands::rename_project,
             commands::list_project_cards,
             commands::save_card_prompt,
+            commands::list_assets,
+            commands::init_asset_dirs,
             commands::open_directory,
             commands::list_project_templates,
             commands::migrate_legacy_layout,
