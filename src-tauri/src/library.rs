@@ -3,6 +3,7 @@ use crate::models::{
     self, ProjectDto, ProjectTypeDto, WorkspaceContentDto, WorkspaceDto, DEFAULT_TYPES,
 };
 use crate::scan;
+use crate::templates;
 use crate::validate::validate_folder_name;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -161,10 +162,13 @@ pub fn create_project(
     raw_workspace: &str,
     raw_type: &str,
     raw_project: &str,
+    template_id: &str,
 ) -> Result<ProjectDto, AppError> {
     let workspace_name = validate_folder_name(raw_workspace)?;
     let type_name = validate_folder_name(raw_type)?;
     let project_name = validate_folder_name(raw_project)?;
+    let template = templates::find(template_id)
+        .ok_or_else(|| AppError::new("TEMPLATE_NOT_FOUND", "项目模板不存在"))?;
     let type_path = root.join(&workspace_name).join(&type_name);
 
     if !type_path.is_dir() {
@@ -178,14 +182,17 @@ pub fn create_project(
 
     fs::create_dir_all(&project_path)
         .map_err(|err| AppError::new("IO_ERROR", format!("创建项目失败：{err}")))?;
+    templates::apply(template, &project_path)?;
+
+    let stat = scan::scan_tree(&project_path).unwrap_or_default();
 
     Ok(ProjectDto {
         name: project_name,
         project_type: type_name,
         path: project_path.to_string_lossy().to_string(),
         modified_at: modified_ms(&project_path),
-        file_count: 0,
-        size_bytes: 0,
+        file_count: stat.files,
+        size_bytes: stat.bytes,
     })
 }
 
@@ -255,7 +262,7 @@ mod tests {
         let dir = temp_root("custom");
         ensure_workspace(&dir, "工作区A").expect("workspace");
         create_project_type(&dir, "工作区A", "音乐").expect("type");
-        create_project(&dir, "工作区A", "音乐", "专辑一").expect("project");
+        create_project(&dir, "工作区A", "音乐", "专辑一", "blank").expect("project");
 
         let content = workspace_content(&dir, "工作区A").expect("content");
         assert!(content
@@ -272,7 +279,7 @@ mod tests {
     fn project_stats_count_files_and_bytes() {
         let dir = temp_root("stats");
         ensure_workspace(&dir, "工作区A").expect("workspace");
-        create_project(&dir, "工作区A", "小说", "项目A").expect("project");
+        create_project(&dir, "工作区A", "小说", "项目A", "blank").expect("project");
         let project_path = dir.join("工作区A").join("小说").join("项目A");
         fs::create_dir_all(project_path.join("素材")).expect("sub dir");
         fs::write(project_path.join("a.txt"), b"12345").expect("file a");
@@ -286,6 +293,31 @@ mod tests {
             .expect("project listed");
         assert_eq!(project.file_count, 2);
         assert_eq!(project.size_bytes, 8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_with_template_creates_preset_content() {
+        let dir = temp_root("template");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        let project_path = dir.join("工作区A").join("小说").join("项目B");
+
+        let project = create_project(&dir, "工作区A", "小说", "项目B", "novel").expect("project");
+        assert!(project_path.join("正文").is_dir());
+        assert!(project_path.join("大纲.md").is_file());
+        assert_eq!(project.file_count, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_template_is_rejected() {
+        let dir = temp_root("unknown-template");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+
+        let error = create_project(&dir, "工作区A", "小说", "项目C", "unknown")
+            .expect_err("bad template");
+        assert_eq!(error.code, "TEMPLATE_NOT_FOUND");
+        assert!(!dir.join("工作区A").join("小说").join("项目C").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

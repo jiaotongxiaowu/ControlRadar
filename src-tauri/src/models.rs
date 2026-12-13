@@ -34,6 +34,14 @@ pub struct ProjectDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectTemplateDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CopyTaskDto {
     pub task_id: String,
     pub source_name: String,

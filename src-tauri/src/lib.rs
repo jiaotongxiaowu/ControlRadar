@@ -5,6 +5,7 @@ mod error;
 mod library;
 mod models;
 mod scan;
+mod templates;
 mod transfer;
 mod validate;
 
@@ -21,6 +22,7 @@ pub fn run() {
             commands::list_workspace_content,
             commands::create_project_type,
             commands::create_project,
+            commands::list_project_templates,
             commands::copy_project,
             commands::switch_library,
             commands::set_last_workspace

@@ -24,6 +24,12 @@ export interface WorkspaceContentDto {
   projects: ProjectDto[];
 }
 
+export interface ProjectTemplateDto {
+  id: string;
+  name: string;
+  description: string;
+}
+
 export interface AppStateDto {
   initialized: boolean;
   libraryRoot: string | null;

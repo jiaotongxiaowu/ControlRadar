@@ -3,8 +3,10 @@ use crate::copy;
 use crate::error::AppError;
 use crate::library;
 use crate::models::{
-    self, AppStateDto, CopyTaskDto, ProjectDto, SwitchTaskDto, WorkspaceContentDto, WorkspaceDto,
+    self, AppStateDto, CopyTaskDto, ProjectDto, ProjectTemplateDto, SwitchTaskDto,
+    WorkspaceContentDto, WorkspaceDto,
 };
+use crate::templates;
 use crate::transfer;
 use crate::validate;
 use std::path::PathBuf;
@@ -91,10 +93,23 @@ pub fn create_project(
     workspace_name: String,
     type_name: String,
     project_name: String,
+    template: Option<String>,
 ) -> Result<ProjectDto, AppError> {
     let (_, config) = load_initialized_config(&app)?;
     let root = library_root(&config)?;
-    library::create_project(&root, &workspace_name, &type_name, &project_name)
+    let template_id = template.unwrap_or_else(|| "blank".to_string());
+    library::create_project(
+        &root,
+        &workspace_name,
+        &type_name,
+        &project_name,
+        &template_id,
+    )
+}
+
+#[tauri::command]
+pub fn list_project_templates() -> Vec<ProjectTemplateDto> {
+    templates::all()
 }
 
 #[tauri::command]

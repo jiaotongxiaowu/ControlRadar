@@ -4,8 +4,10 @@ import { message } from "ant-design-vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import dayjs from "dayjs";
-import type { ProjectDto, SwitchMode } from "../api/types";
-import { listenCopyProgress, listenLibraryTransfer } from "../api/events";
+import type { ProjectDto, ProjectTemplateDto, SwitchMode } from "../api/types";
+import {
+  listProjectTemplates,
+} from "../api/commands";import { listenCopyProgress, listenLibraryTransfer } from "../api/events";
 import { openDirectory, revealPath } from "../api/system";
 import { useLibraryStore } from "../stores/library";
 import { useProjectsStore } from "../stores/projects";
@@ -37,8 +39,29 @@ const typeSubmitting = ref(false);
 const projectModalOpen = ref(false);
 const projectName = ref("");
 const projectType = ref("");
+const projectTemplate = ref("blank");
 const projectError = ref<string | null>(null);
 const projectSubmitting = ref(false);
+const templates = ref<ProjectTemplateDto[]>([]);
+
+const templateDescription = computed(
+  () =>
+    templates.value.find((template) => template.id === projectTemplate.value)
+      ?.description ?? "",
+);
+
+function defaultTemplateFor(typeName: string) {
+  if (typeName === "小说") {
+    return "novel";
+  }
+  if (typeName === "漫剧") {
+    return "comic";
+  }
+  if (typeName === "微信公众号") {
+    return "wechat";
+  }
+  return "blank";
+}
 
 watch(
   activeWorkspaceName,
@@ -83,9 +106,13 @@ function formatSize(bytes: number) {
   return index === 0 ? `${value} B` : `${value.toFixed(1)} ${units[index]}`;
 }
 
-async function onWorkspaceClick({ key }: { key: string | number }) {
+async function onWorkspaceSelect(name: string) {
+  if (name === activeWorkspaceName.value) {
+    return;
+  }
+
   try {
-    await library.selectWorkspace(String(key));
+    await library.selectWorkspace(name);
   } catch {
     message.error("切换工作区失败");
   }
@@ -276,6 +303,12 @@ let unlistenCopy: UnlistenFn | null = null;
 let unlistenTransfer: UnlistenFn | null = null;
 
 onMounted(async () => {
+  try {
+    templates.value = await listProjectTemplates();
+  } catch {
+    templates.value = [];
+  }
+
   unlistenCopy = await listenCopyProgress((payload) => {
     projects.applyCopyProgress(payload);
 
@@ -373,9 +406,28 @@ async function submitType() {
 function openProjectModal(type?: string) {
   projectType.value = type ?? activeType.value;
   projectName.value = "";
+  projectTemplate.value = defaultTemplateFor(projectType.value);
   projectError.value = null;
   projectModalOpen.value = true;
 }
+
+async function openProjectFromWorkspace(workspaceName: string) {
+  if (workspaceName !== activeWorkspaceName.value) {
+    try {
+      await library.selectWorkspace(workspaceName);
+      await projects.load(workspaceName);
+      activeType.value = projectTypes.value[0]?.name ?? "";
+    } catch {
+      message.error("切换工作区失败");
+      return;
+    }
+  }
+  openProjectModal();
+}
+
+watch(projectType, (type) => {
+  projectTemplate.value = defaultTemplateFor(type);
+});
 
 async function submitProject() {
   const workspace = activeWorkspaceName.value;
@@ -398,6 +450,7 @@ async function submitProject() {
       workspace,
       projectType.value,
       projectName.value,
+      projectTemplate.value,
     );
     activeType.value = projectType.value;
     projectModalOpen.value = false;
@@ -450,15 +503,25 @@ function toError(cause: unknown): string {
             新建
           </a-button>
         </div>
-        <a-menu
-          mode="inline"
-          :selected-keys="activeWorkspaceName ? [activeWorkspaceName] : []"
-          @click="onWorkspaceClick"
-        >
-          <a-menu-item v-for="workspace in workspaces" :key="workspace.name">
-            {{ workspace.name }}
-          </a-menu-item>
-        </a-menu>
+        <div class="ws-list">
+          <div
+            v-for="workspace in workspaces"
+            :key="workspace.name"
+            class="ws-row"
+            :class="{ 'ws-row-active': workspace.name === activeWorkspaceName }"
+            @click="onWorkspaceSelect(workspace.name)"
+          >
+            <span class="ws-name" :title="workspace.name">{{ workspace.name }}</span>
+            <a-button
+              type="link"
+              size="small"
+              class="ws-add"
+              @click.stop="openProjectFromWorkspace(workspace.name)"
+            >
+              + 项目
+            </a-button>
+          </div>
+        </div>
         <a-empty
           v-if="!workspaces.length"
           class="sider-empty"
@@ -653,8 +716,22 @@ function toError(cause: unknown): string {
             @press-enter="submitProject"
           />
         </a-form-item>
+        <a-form-item label="模板">
+          <a-radio-group v-model:value="projectTemplate">
+            <a-radio
+              v-for="template in templates"
+              :key="template.id"
+              :value="template.id"
+            >
+              {{ template.name }}
+            </a-radio>
+          </a-radio-group>
+          <div v-if="templateDescription" class="template-desc">
+            {{ templateDescription }}
+          </div>
+        </a-form-item>
         <a-typography-text type="secondary">
-          项目会创建为类型目录下的一个文件夹。
+          项目会创建为类型目录下的一个文件夹，并按所选模板预置子目录与说明文件。
         </a-typography-text>
       </a-form>
     </a-modal>
@@ -832,6 +909,52 @@ function toError(cause: unknown): string {
 
 .sider-empty {
   margin-top: 24px;
+}
+
+.ws-list {
+  padding: 4px 8px 8px;
+}
+
+.ws-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ws-row:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.ws-row-active {
+  color: #1677ff;
+  background: #e6f4ff;
+}
+
+.ws-row-active:hover {
+  background: #e6f4ff;
+}
+
+.ws-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-add {
+  flex: none;
+  height: 22px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.template-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.45);
 }
 
 .workspace-content {

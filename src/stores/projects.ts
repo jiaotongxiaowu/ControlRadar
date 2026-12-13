@@ -56,10 +56,11 @@ export const useProjectsStore = defineStore("projects", () => {
     workspaceName: string,
     typeName: string,
     projectName: string,
+    template: string,
   ) {
     error.value = null;
     try {
-      await createProjectApi(workspaceName, typeName, projectName);
+      await createProjectApi(workspaceName, typeName, projectName, template);
       await load(workspaceName);
     } catch (cause) {
       error.value = toErrorMessage(cause);

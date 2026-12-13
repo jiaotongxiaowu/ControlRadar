@@ -3,6 +3,7 @@ import type {
   AppStateDto,
   CopyTaskDto,
   ProjectDto,
+  ProjectTemplateDto,
   SwitchMode,
   SwitchTaskDto,
   WorkspaceContentDto,
@@ -40,12 +41,18 @@ export function createProject(
   workspaceName: string,
   typeName: string,
   projectName: string,
+  template: string,
 ): Promise<ProjectDto> {
   return invoke<ProjectDto>("create_project", {
     workspaceName,
     typeName,
     projectName,
+    template,
   });
+}
+
+export function listProjectTemplates(): Promise<ProjectTemplateDto[]> {
+  return invoke<ProjectTemplateDto[]>("list_project_templates");
 }
 
 export function setLastWorkspace(workspaceName: string): Promise<void> {
