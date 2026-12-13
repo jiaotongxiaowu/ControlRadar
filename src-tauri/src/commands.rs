@@ -67,6 +67,25 @@ pub fn create_workspace(app: AppHandle, name: String) -> Result<AppStateDto, App
 }
 
 #[tauri::command]
+pub fn rename_workspace(
+    app: AppHandle,
+    old_name: String,
+    new_name: String,
+) -> Result<AppStateDto, AppError> {
+    let (path, mut config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+
+    let workspace = library::rename_workspace(&root, &old_name, &new_name)?;
+
+    if config.last_workspace_name.as_deref() == Some(old_name.trim()) {
+        config.last_workspace_name = Some(workspace.name.clone());
+        config::save_to(&path, &config)?;
+    }
+
+    build_state(Some(&config))
+}
+
+#[tauri::command]
 pub fn list_workspace_content(
     app: AppHandle,
     workspace_name: String,
@@ -77,34 +96,16 @@ pub fn list_workspace_content(
 }
 
 #[tauri::command]
-pub fn create_project_type(
-    app: AppHandle,
-    workspace_name: String,
-    type_name: String,
-) -> Result<WorkspaceContentDto, AppError> {
-    let (_, config) = load_initialized_config(&app)?;
-    let root = library_root(&config)?;
-    library::create_project_type(&root, &workspace_name, &type_name)
-}
-
-#[tauri::command]
 pub fn create_project(
     app: AppHandle,
     workspace_name: String,
-    type_name: String,
     project_name: String,
     template: Option<String>,
 ) -> Result<ProjectDto, AppError> {
     let (_, config) = load_initialized_config(&app)?;
     let root = library_root(&config)?;
     let template_id = template.unwrap_or_else(|| "blank".to_string());
-    library::create_project(
-        &root,
-        &workspace_name,
-        &type_name,
-        &project_name,
-        &template_id,
-    )
+    library::create_project(&root, &workspace_name, &project_name, &template_id)
 }
 
 #[tauri::command]
@@ -113,32 +114,40 @@ pub fn list_project_templates() -> Vec<ProjectTemplateDto> {
 }
 
 #[tauri::command]
+pub fn migrate_legacy_layout(
+    app: AppHandle,
+    workspace_name: String,
+) -> Result<WorkspaceContentDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    library::migrate_legacy_layout(&root, &workspace_name)
+}
+
+#[tauri::command]
 pub fn copy_project(
     app: AppHandle,
     guard: tauri::State<'_, copy::CopyGuard>,
     workspace_name: String,
-    type_name: String,
     project_name: String,
 ) -> Result<CopyTaskDto, AppError> {
     let (_, config) = load_initialized_config(&app)?;
     let root = library_root(&config)?;
 
     let workspace = validate::validate_folder_name(&workspace_name)?;
-    let type_folder = validate::validate_folder_name(&type_name)?;
     let source_name = validate::validate_folder_name(&project_name)?;
 
-    let type_path = root.join(&workspace).join(&type_folder);
-    if !type_path.is_dir() {
-        return Err(AppError::new("TYPE_NOT_FOUND", "项目类型不存在"));
+    let workspace_path = root.join(&workspace);
+    if !workspace_path.is_dir() {
+        return Err(AppError::new("WORKSPACE_NOT_FOUND", "工作区不存在"));
     }
 
-    let source_path = type_path.join(&source_name);
+    let source_path = workspace_path.join(&source_name);
     if !source_path.is_dir() {
         return Err(AppError::new("PROJECT_NOT_FOUND", "项目不存在"));
     }
 
-    let target_name = copy::copy_target_name(&type_path, &source_name)?;
-    let target_path = type_path.join(&target_name);
+    let target_name = copy::copy_target_name(&workspace_path, &source_name)?;
+    let target_path = workspace_path.join(&target_name);
     copy::ensure_path_len(&target_path)?;
 
     let task = copy::CopyTask {

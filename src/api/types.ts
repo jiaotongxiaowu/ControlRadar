@@ -3,15 +3,8 @@ export interface WorkspaceDto {
   path: string;
 }
 
-export interface ProjectTypeDto {
-  name: string;
-  path: string;
-  projectCount: number;
-}
-
 export interface ProjectDto {
   name: string;
-  projectType: string;
   path: string;
   modifiedAt: number;
   fileCount: number;
@@ -20,8 +13,8 @@ export interface ProjectDto {
 
 export interface WorkspaceContentDto {
   workspace: WorkspaceDto;
-  projectTypes: ProjectTypeDto[];
   projects: ProjectDto[];
+  hasLegacyLayout: boolean;
 }
 
 export interface ProjectTemplateDto {

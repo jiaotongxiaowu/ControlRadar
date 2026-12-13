@@ -5,6 +5,7 @@ import {
   createWorkspace as createWorkspaceApi,
   getAppState,
   initLibrary,
+  renameWorkspace as renameWorkspaceApi,
   setLastWorkspace,
   switchLibrary as switchLibraryApi,
 } from "../api/commands";
@@ -64,6 +65,16 @@ export const useLibraryStore = defineStore("library", () => {
     error.value = null;
     try {
       appState.value = await createWorkspaceApi(name);
+    } catch (cause) {
+      error.value = toErrorMessage(cause);
+      throw cause;
+    }
+  }
+
+  async function renameWorkspace(oldName: string, newName: string) {
+    error.value = null;
+    try {
+      appState.value = await renameWorkspaceApi(oldName, newName);
     } catch (cause) {
       error.value = toErrorMessage(cause);
       throw cause;
@@ -138,6 +149,7 @@ export const useLibraryStore = defineStore("library", () => {
     load,
     initialize,
     createWorkspace,
+    renameWorkspace,
     selectWorkspace,
     switchLibrary,
     applyTransferProgress,

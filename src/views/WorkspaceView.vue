@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { message } from "ant-design-vue";
+import { Modal, message } from "ant-design-vue";
+import {
+  EditOutlined,
+  FolderOpenOutlined,
+  PlusOutlined,
+} from "@ant-design/icons-vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import dayjs from "dayjs";
-import type { ProjectDto, ProjectTemplateDto, SwitchMode } from "../api/types";
-import {
-  listProjectTemplates,
-} from "../api/commands";import { listenCopyProgress, listenLibraryTransfer } from "../api/events";
+import type {
+  ProjectDto,
+  ProjectTemplateDto,
+  SwitchMode,
+  WorkspaceDto,
+} from "../api/types";
+import { listProjectTemplates } from "../api/commands";
+import { listenCopyProgress, listenLibraryTransfer } from "../api/events";
 import { openDirectory, revealPath } from "../api/system";
 import { useLibraryStore } from "../stores/library";
 import { useProjectsStore } from "../stores/projects";
@@ -18,27 +27,21 @@ const projects = useProjectsStore();
 const workspaces = computed(() => library.workspaces);
 const activeWorkspaceName = computed(() => library.activeWorkspaceName);
 const activeWorkspace = computed(() => library.activeWorkspace);
-const projectTypes = computed(() => projects.projectTypes);
 const allProjects = computed(() => projects.projects);
-const typeOptions = computed(() =>
-  projectTypes.value.map((type) => ({ label: type.name, value: type.name })),
-);
-
-const activeType = ref("");
 
 const workspaceModalOpen = ref(false);
 const workspaceName = ref("");
 const workspaceError = ref<string | null>(null);
 const workspaceSubmitting = ref(false);
 
-const typeModalOpen = ref(false);
-const typeName = ref("");
-const typeError = ref<string | null>(null);
-const typeSubmitting = ref(false);
+const renameModalOpen = ref(false);
+const renameOld = ref("");
+const renameNew = ref("");
+const renameError = ref<string | null>(null);
+const renameSubmitting = ref(false);
 
 const projectModalOpen = ref(false);
 const projectName = ref("");
-const projectType = ref("");
 const projectTemplate = ref("blank");
 const projectError = ref<string | null>(null);
 const projectSubmitting = ref(false);
@@ -50,42 +53,17 @@ const templateDescription = computed(
       ?.description ?? "",
 );
 
-function defaultTemplateFor(typeName: string) {
-  if (typeName === "小说") {
-    return "novel";
-  }
-  if (typeName === "漫剧") {
-    return "comic";
-  }
-  if (typeName === "微信公众号") {
-    return "wechat";
-  }
-  return "blank";
-}
-
 watch(
   activeWorkspaceName,
   async (name) => {
-    activeType.value = "";
     if (!name) {
       projects.reset();
       return;
     }
     await projects.load(name);
-    activeType.value = projectTypes.value[0]?.name ?? "";
   },
   { immediate: true },
 );
-
-watch(projectTypes, (types) => {
-  if (!types.some((type) => type.name === activeType.value)) {
-    activeType.value = types[0]?.name ?? "";
-  }
-});
-
-function projectsOfType(typeName: string) {
-  return allProjects.value.filter((project) => project.projectType === typeName);
-}
 
 function formatTime(value: number) {
   return value ? dayjs(value).format("YYYY-MM-DD HH:mm") : "—";
@@ -194,7 +172,7 @@ async function startCopy(project: ProjectDto) {
   }
 
   try {
-    await projects.copyProject(workspace, project.projectType, project.name);
+    await projects.copyProject(workspace, project.name);
   } catch {
     // store 已记录错误，列表上方统一提示
   }
@@ -373,40 +351,8 @@ async function submitWorkspace() {
   }
 }
 
-function openTypeModal() {
-  typeName.value = "";
-  typeError.value = null;
-  typeModalOpen.value = true;
-}
-
-async function submitType() {
-  const workspace = activeWorkspaceName.value;
-  if (!workspace) {
-    return;
-  }
-  if (!typeName.value.trim()) {
-    typeError.value = "请输入类型名称";
-    return;
-  }
-
-  typeSubmitting.value = true;
-  typeError.value = null;
-  try {
-    await projects.createType(workspace, typeName.value);
-    activeType.value = typeName.value.trim();
-    typeModalOpen.value = false;
-    message.success("类型已创建");
-  } catch (cause) {
-    typeError.value = toError(cause);
-  } finally {
-    typeSubmitting.value = false;
-  }
-}
-
-function openProjectModal(type?: string) {
-  projectType.value = type ?? activeType.value;
+function openProjectModal() {
   projectName.value = "";
-  projectTemplate.value = defaultTemplateFor(projectType.value);
   projectError.value = null;
   projectModalOpen.value = true;
 }
@@ -416,7 +362,6 @@ async function openProjectFromWorkspace(workspaceName: string) {
     try {
       await library.selectWorkspace(workspaceName);
       await projects.load(workspaceName);
-      activeType.value = projectTypes.value[0]?.name ?? "";
     } catch {
       message.error("切换工作区失败");
       return;
@@ -425,17 +370,44 @@ async function openProjectFromWorkspace(workspaceName: string) {
   openProjectModal();
 }
 
-watch(projectType, (type) => {
-  projectTemplate.value = defaultTemplateFor(type);
-});
+async function openWorkspaceFolder(workspace: WorkspaceDto) {
+  try {
+    await openDirectory(workspace.path);
+  } catch {
+    message.error("打开工作区失败");
+  }
+}
+
+function openRenameModal(workspace: WorkspaceDto) {
+  renameOld.value = workspace.name;
+  renameNew.value = workspace.name;
+  renameError.value = null;
+  renameModalOpen.value = true;
+}
+
+async function submitRename() {
+  const next = renameNew.value.trim();
+  if (!next) {
+    renameError.value = "请输入工作区名称";
+    return;
+  }
+
+  renameSubmitting.value = true;
+  renameError.value = null;
+  try {
+    await library.renameWorkspace(renameOld.value, next);
+    renameModalOpen.value = false;
+    message.success("工作区已重命名");
+  } catch (cause) {
+    renameError.value = toError(cause);
+  } finally {
+    renameSubmitting.value = false;
+  }
+}
 
 async function submitProject() {
   const workspace = activeWorkspaceName.value;
   if (!workspace) {
-    return;
-  }
-  if (!projectType.value) {
-    projectError.value = "请选择项目类型";
     return;
   }
   if (!projectName.value.trim()) {
@@ -448,11 +420,9 @@ async function submitProject() {
   try {
     await projects.createProject(
       workspace,
-      projectType.value,
       projectName.value,
       projectTemplate.value,
     );
-    activeType.value = projectType.value;
     projectModalOpen.value = false;
     message.success("项目已创建");
   } catch (cause) {
@@ -460,6 +430,34 @@ async function submitProject() {
   } finally {
     projectSubmitting.value = false;
   }
+}
+
+const migrating = ref(false);
+
+function migrateLegacy() {
+  const workspace = activeWorkspaceName.value;
+  if (!workspace || migrating.value) {
+    return;
+  }
+
+  Modal.confirm({
+    title: "整理旧结构",
+    content:
+      "把「工作区 / 类型 / 项目」里的项目上提到工作区根，并删除空的类型目录。只移动目录、不删文件；重名自动加后缀，含散落文件的类型目录会保留。",
+    okText: "开始整理",
+    cancelText: "取消",
+    onOk: async () => {
+      migrating.value = true;
+      try {
+        await projects.migrateLegacy(workspace);
+        message.success("旧结构已整理");
+      } catch (cause) {
+        message.error(toError(cause));
+      } finally {
+        migrating.value = false;
+      }
+    },
+  });
 }
 
 function toError(cause: unknown): string {
@@ -499,9 +497,16 @@ function toError(cause: unknown): string {
       <a-layout-sider :width="240" theme="light" class="workspace-sider">
         <div class="sider-head">
           <span class="sider-title">工作区</span>
-          <a-button type="link" size="small" @click="openWorkspaceModal">
-            新建
-          </a-button>
+          <a-tooltip title="新建工作区">
+            <a-button
+              type="text"
+              size="small"
+              class="sider-new"
+              @click="openWorkspaceModal"
+            >
+              <PlusOutlined />
+            </a-button>
+          </a-tooltip>
         </div>
         <div class="ws-list">
           <div
@@ -512,14 +517,35 @@ function toError(cause: unknown): string {
             @click="onWorkspaceSelect(workspace.name)"
           >
             <span class="ws-name" :title="workspace.name">{{ workspace.name }}</span>
-            <a-button
-              type="link"
-              size="small"
-              class="ws-add"
-              @click.stop="openProjectFromWorkspace(workspace.name)"
-            >
-              + 项目
-            </a-button>
+            <div class="ws-actions">
+              <a-tooltip title="新建项目">
+                <a-button
+                  type="text"
+                  size="small"
+                  @click.stop="openProjectFromWorkspace(workspace.name)"
+                >
+                  <PlusOutlined />
+                </a-button>
+              </a-tooltip>
+              <a-tooltip title="重命名">
+                <a-button
+                  type="text"
+                  size="small"
+                  @click.stop="openRenameModal(workspace)"
+                >
+                  <EditOutlined />
+                </a-button>
+              </a-tooltip>
+              <a-tooltip title="打开资源管理器">
+                <a-button
+                  type="text"
+                  size="small"
+                  @click.stop="openWorkspaceFolder(workspace)"
+                >
+                  <FolderOpenOutlined />
+                </a-button>
+              </a-tooltip>
+            </div>
           </div>
         </div>
         <a-empty
@@ -545,12 +571,7 @@ function toError(cause: unknown): string {
               </span>
             </div>
             <a-space>
-              <a-button @click="openTypeModal">新建类型</a-button>
-              <a-button
-                type="primary"
-                :disabled="!projectTypes.length"
-                @click="openProjectModal()"
-              >
+              <a-button type="primary" @click="openProjectModal()">
                 新建项目
               </a-button>
             </a-space>
@@ -565,61 +586,59 @@ function toError(cause: unknown): string {
               class="content-alert"
             />
 
-            <a-tabs v-if="projectTypes.length" v-model:activeKey="activeType">
-              <a-tab-pane
-                v-for="type in projectTypes"
-                :key="type.name"
-                :tab="`${type.name}（${type.projectCount}）`"
-              >
-                <div
-                  v-if="projectsOfType(type.name).length"
-                  class="project-grid"
-                >
-                  <a-card
-                    v-for="project in projectsOfType(type.name)"
-                    :key="project.path"
-                    size="small"
-                    class="project-card"
-                    :title="project.name"
-                  >
-                    <div class="project-meta">
-                      修改于 {{ formatTime(project.modifiedAt) }}
-                    </div>
-                    <div class="project-meta">
-                      {{ project.fileCount }} 个文件 · {{ formatSize(project.sizeBytes) }}
-                    </div>
-                    <div class="project-path" :title="project.path">
-                      {{ project.path }}
-                    </div>
-                    <template #actions>
-                      <a-button type="text" size="small" @click="openProject(project)">
-                        打开
-                      </a-button>
-                      <a-button type="text" size="small" @click="revealProject(project)">
-                        定位
-                      </a-button>
-                      <a-button
-                        type="text"
-                        size="small"
-                        :disabled="projects.copying"
-                        @click="startCopy(project)"
-                      >
-                        复制
-                      </a-button>
-                    </template>
-                  </a-card>
-                </div>
-                <a-empty v-else description="该类型下还没有项目">
-                  <a-button type="primary" @click="openProjectModal(type.name)">
-                    新建项目
-                  </a-button>
-                </a-empty>
-              </a-tab-pane>
-            </a-tabs>
+            <a-alert
+              v-if="projects.hasLegacyLayout"
+              type="warning"
+              show-icon
+              class="content-alert"
+              message="检测到旧的三层结构（工作区 / 类型 / 项目）"
+            >
+              <template #action>
+                <a-button size="small" :loading="migrating" @click="migrateLegacy">
+                  整理旧结构
+                </a-button>
+              </template>
+            </a-alert>
 
-            <a-empty v-else description="还没有项目类型">
-              <a-button type="primary" @click="openTypeModal">
-                新建类型
+            <div v-if="allProjects.length" class="project-grid">
+              <a-card
+                v-for="project in allProjects"
+                :key="project.path"
+                size="small"
+                class="project-card"
+                :title="project.name"
+              >
+                <div class="project-meta">
+                  修改于 {{ formatTime(project.modifiedAt) }}
+                </div>
+                <div class="project-meta">
+                  {{ project.fileCount }} 个文件 · {{ formatSize(project.sizeBytes) }}
+                </div>
+                <div class="project-path" :title="project.path">
+                  {{ project.path }}
+                </div>
+                <template #actions>
+                  <a-button type="text" size="small" @click="openProject(project)">
+                    打开
+                  </a-button>
+                  <a-button type="text" size="small" @click="revealProject(project)">
+                    定位
+                  </a-button>
+                  <a-button
+                    type="text"
+                    size="small"
+                    :disabled="projects.copying"
+                    @click="startCopy(project)"
+                  >
+                    复制
+                  </a-button>
+                </template>
+              </a-card>
+            </div>
+
+            <a-empty v-else description="这个工作区还没有项目">
+              <a-button type="primary" @click="openProjectModal()">
+                新建项目
               </a-button>
             </a-empty>
           </a-spin>
@@ -634,7 +653,7 @@ function toError(cause: unknown): string {
     </a-layout>
 
     <a-layout-footer class="workspace-footer">
-      {{ workspaces.length }} 个工作区 · 类型与项目以磁盘目录为准
+      {{ workspaces.length }} 个工作区 · 项目以磁盘目录为准
     </a-layout-footer>
 
     <a-modal
@@ -658,33 +677,29 @@ function toError(cause: unknown): string {
           />
         </a-form-item>
         <a-typography-text type="secondary">
-          将自动创建 小说 / 漫剧 / 微信公众号 三个类型目录。
+          工作区会成为库根下的一个文件夹，项目直接建在工作区里。
         </a-typography-text>
       </a-form>
     </a-modal>
 
     <a-modal
-      v-model:open="typeModalOpen"
-      title="新建项目类型"
-      ok-text="创建"
+      v-model:open="renameModalOpen"
+      title="重命名工作区"
+      ok-text="保存"
       cancel-text="取消"
-      :confirm-loading="typeSubmitting"
-      @ok="submitType"
+      :confirm-loading="renameSubmitting"
+      @ok="submitRename"
     >
       <a-form layout="vertical">
         <a-form-item
-          label="类型名称"
-          :validate-status="typeError ? 'error' : undefined"
-          :help="typeError"
+          label="工作区名称"
+          :validate-status="renameError ? 'error' : undefined"
+          :help="renameError"
         >
-          <a-input
-            v-model:value="typeName"
-            placeholder="例如：音乐"
-            @press-enter="submitType"
-          />
+          <a-input v-model:value="renameNew" @press-enter="submitRename" />
         </a-form-item>
         <a-typography-text type="secondary">
-          类型会成为工作区下的子目录，可随时扩展。
+          会重命名磁盘上的工作区文件夹，里面的项目不受影响。
         </a-typography-text>
       </a-form>
     </a-modal>
@@ -698,13 +713,6 @@ function toError(cause: unknown): string {
       @ok="submitProject"
     >
       <a-form layout="vertical">
-        <a-form-item label="项目类型">
-          <a-select
-            v-model:value="projectType"
-            :options="typeOptions"
-            placeholder="选择类型"
-          />
-        </a-form-item>
         <a-form-item
           label="项目名称"
           :validate-status="projectError ? 'error' : undefined"
@@ -731,7 +739,7 @@ function toError(cause: unknown): string {
           </div>
         </a-form-item>
         <a-typography-text type="secondary">
-          项目会创建为类型目录下的一个文件夹，并按所选模板预置子目录与说明文件。
+          项目会创建为工作区下的一个文件夹，并按所选模板预置子目录与说明文件。
         </a-typography-text>
       </a-form>
     </a-modal>
@@ -944,11 +952,25 @@ function toError(cause: unknown): string {
   white-space: nowrap;
 }
 
-.ws-add {
+.ws-actions {
+  display: flex;
   flex: none;
-  height: 22px;
-  padding: 0 4px;
-  font-size: 12px;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.ws-row:hover .ws-actions {
+  opacity: 1;
+}
+
+.sider-new {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.sider-head:hover .sider-new {
+  opacity: 1;
 }
 
 .template-desc {

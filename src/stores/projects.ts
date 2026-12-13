@@ -4,8 +4,8 @@ import type { CopyProgressDto, WorkspaceContentDto } from "../api/types";
 import {
   copyProject as copyProjectApi,
   createProject as createProjectApi,
-  createProjectType,
   listWorkspaceContent,
+  migrateLegacyLayout,
 } from "../api/commands";
 import { toErrorMessage } from "../api/errors";
 
@@ -15,8 +15,8 @@ export const useProjectsStore = defineStore("projects", () => {
   const error = ref<string | null>(null);
   const copyProgress = ref<CopyProgressDto | null>(null);
 
-  const projectTypes = computed(() => content.value?.projectTypes ?? []);
   const projects = computed(() => content.value?.projects ?? []);
+  const hasLegacyLayout = computed(() => content.value?.hasLegacyLayout ?? false);
   const copying = computed(() => {
     const phase = copyProgress.value?.phase;
     return phase === "scanning" || phase === "copying";
@@ -42,25 +42,14 @@ export const useProjectsStore = defineStore("projects", () => {
     }
   }
 
-  async function createType(workspaceName: string, typeName: string) {
-    error.value = null;
-    try {
-      content.value = await createProjectType(workspaceName, typeName);
-    } catch (cause) {
-      error.value = toErrorMessage(cause);
-      throw cause;
-    }
-  }
-
   async function createProject(
     workspaceName: string,
-    typeName: string,
     projectName: string,
     template: string,
   ) {
     error.value = null;
     try {
-      await createProjectApi(workspaceName, typeName, projectName, template);
+      await createProjectApi(workspaceName, projectName, template);
       await load(workspaceName);
     } catch (cause) {
       error.value = toErrorMessage(cause);
@@ -68,11 +57,17 @@ export const useProjectsStore = defineStore("projects", () => {
     }
   }
 
-  async function copyProject(
-    workspaceName: string,
-    typeName: string,
-    projectName: string,
-  ) {
+  async function migrateLegacy(workspaceName: string) {
+    error.value = null;
+    try {
+      content.value = await migrateLegacyLayout(workspaceName);
+    } catch (cause) {
+      error.value = toErrorMessage(cause);
+      throw cause;
+    }
+  }
+
+  async function copyProject(workspaceName: string, projectName: string) {
     if (copying.value) {
       error.value = "已有复制任务正在进行，请稍后再试";
       return;
@@ -94,7 +89,7 @@ export const useProjectsStore = defineStore("projects", () => {
     };
 
     try {
-      await copyProjectApi(workspaceName, typeName, projectName);
+      await copyProjectApi(workspaceName, projectName);
     } catch (cause) {
       copyProgress.value = null;
       error.value = toErrorMessage(cause);
@@ -119,13 +114,13 @@ export const useProjectsStore = defineStore("projects", () => {
     loading,
     error,
     copyProgress,
-    projectTypes,
     projects,
+    hasLegacyLayout,
     copying,
     reset,
     load,
-    createType,
     createProject,
+    migrateLegacy,
     copyProject,
     applyCopyProgress,
     closeCopyProgress,

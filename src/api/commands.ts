@@ -21,34 +21,35 @@ export function createWorkspace(name: string): Promise<AppStateDto> {
   return invoke<AppStateDto>("create_workspace", { name });
 }
 
+export function renameWorkspace(
+  oldName: string,
+  newName: string,
+): Promise<AppStateDto> {
+  return invoke<AppStateDto>("rename_workspace", { oldName, newName });
+}
+
 export function listWorkspaceContent(
   workspaceName: string,
 ): Promise<WorkspaceContentDto> {
   return invoke<WorkspaceContentDto>("list_workspace_content", { workspaceName });
 }
 
-export function createProjectType(
-  workspaceName: string,
-  typeName: string,
-): Promise<WorkspaceContentDto> {
-  return invoke<WorkspaceContentDto>("create_project_type", {
-    workspaceName,
-    typeName,
-  });
-}
-
 export function createProject(
   workspaceName: string,
-  typeName: string,
   projectName: string,
   template: string,
 ): Promise<ProjectDto> {
   return invoke<ProjectDto>("create_project", {
     workspaceName,
-    typeName,
     projectName,
     template,
   });
+}
+
+export function migrateLegacyLayout(
+  workspaceName: string,
+): Promise<WorkspaceContentDto> {
+  return invoke<WorkspaceContentDto>("migrate_legacy_layout", { workspaceName });
 }
 
 export function listProjectTemplates(): Promise<ProjectTemplateDto[]> {
@@ -61,12 +62,10 @@ export function setLastWorkspace(workspaceName: string): Promise<void> {
 
 export function copyProject(
   workspaceName: string,
-  typeName: string,
   projectName: string,
 ): Promise<CopyTaskDto> {
   return invoke<CopyTaskDto>("copy_project", {
     workspaceName,
-    typeName,
     projectName,
   });
 }

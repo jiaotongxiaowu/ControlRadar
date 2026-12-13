@@ -19,10 +19,11 @@ pub fn run() {
             commands::get_app_state,
             commands::init_library,
             commands::create_workspace,
+            commands::rename_workspace,
             commands::list_workspace_content,
-            commands::create_project_type,
             commands::create_project,
             commands::list_project_templates,
+            commands::migrate_legacy_layout,
             commands::copy_project,
             commands::switch_library,
             commands::set_last_workspace

@@ -4,8 +4,6 @@ use std::path::Path;
 
 pub const SCHEMA_VERSION: u32 = 2;
 
-pub const DEFAULT_TYPES: [&str; 3] = ["小说", "漫剧", "微信公众号"];
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceDto {
@@ -15,17 +13,8 @@ pub struct WorkspaceDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProjectTypeDto {
-    pub name: String,
-    pub path: String,
-    pub project_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ProjectDto {
     pub name: String,
-    pub project_type: String,
     pub path: String,
     pub modified_at: u64,
     pub file_count: u64,
@@ -88,8 +77,8 @@ pub struct TransferProgressDto {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceContentDto {
     pub workspace: WorkspaceDto,
-    pub project_types: Vec<ProjectTypeDto>,
     pub projects: Vec<ProjectDto>,
+    pub has_legacy_layout: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,11 +117,6 @@ pub fn app_state(config: Option<&AppConfig>, workspaces: Vec<WorkspaceDto>) -> A
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_types_are_fixed() {
-        assert_eq!(DEFAULT_TYPES, ["小说", "漫剧", "微信公众号"]);
-    }
 
     #[test]
     fn state_without_config_is_not_initialized() {
