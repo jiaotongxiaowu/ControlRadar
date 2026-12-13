@@ -1,6 +1,8 @@
 export interface WorkspaceDto {
   name: string;
   path: string;
+  fileCount: number;
+  sizeBytes: number;
 }
 
 export interface ProjectDto {
@@ -15,6 +17,28 @@ export interface WorkspaceContentDto {
   workspace: WorkspaceDto;
   projects: ProjectDto[];
   hasLegacyLayout: boolean;
+}
+
+export interface StoryboardCardDto {
+  name: string;
+  path: string;
+  prompt: string;
+  coverPath: string | null;
+  fileCount: number;
+  modifiedAt: number;
+}
+
+export interface StoryboardSceneDto {
+  name: string;
+  path: string;
+  cards: StoryboardCardDto[];
+}
+
+export interface StoryboardDto {
+  projectName: string;
+  projectPath: string;
+  hasStoryboard: boolean;
+  scenes: StoryboardSceneDto[];
 }
 
 export interface ProjectTemplateDto {

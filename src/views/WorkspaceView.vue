@@ -20,6 +20,7 @@ import { listenCopyProgress, listenLibraryTransfer } from "../api/events";
 import { openDirectory } from "../api/system";
 import { useLibraryStore } from "../stores/library";
 import { useProjectsStore } from "../stores/projects";
+import StoryboardPanel from "../components/StoryboardPanel.vue";
 
 const library = useLibraryStore();
 const projects = useProjectsStore();
@@ -54,6 +55,9 @@ const projectRenameError = ref<string | null>(null);
 const projectRenameSubmitting = ref(false);
 
 const contextMenu = ref<{ x: number; y: number } | null>(null);
+
+const storyboardOpen = ref(false);
+const storyboardProject = ref<ProjectDto | null>(null);
 
 const templateDescription = computed(
   () =>
@@ -204,6 +208,11 @@ async function copyProjectPath(project: ProjectDto) {
   } catch (cause) {
     message.error(`复制路径失败：${toError(cause)}`);
   }
+}
+
+function openStoryboard(project: ProjectDto) {
+  storyboardProject.value = project;
+  storyboardOpen.value = true;
 }
 
 async function startCopy(project: ProjectDto) {
@@ -594,7 +603,10 @@ function toError(cause: unknown): string {
             :class="{ 'ws-row-active': workspace.name === activeWorkspaceName }"
             @click="onWorkspaceSelect(workspace.name)"
           >
-            <span class="ws-name" :title="workspace.name">{{ workspace.name }}</span>
+            <div class="ws-text">
+              <span class="ws-name" :title="workspace.name">{{ workspace.name }}</span>
+              <span class="ws-size">{{ formatSize(workspace.sizeBytes) }}</span>
+            </div>
             <div class="ws-actions">
               <a-tooltip title="新建项目">
                 <a-button
@@ -705,6 +717,13 @@ function toError(cause: unknown): string {
                     @click="copyProjectPath(project)"
                   >
                     复制路径
+                  </a-button>
+                  <a-button
+                    type="text"
+                    size="small"
+                    @click="openStoryboard(project)"
+                  >
+                    分镜
                   </a-button>
                   <a-button
                     type="text"
@@ -963,6 +982,12 @@ function toError(cause: unknown): string {
         </div>
       </div>
     </a-modal>
+    <StoryboardPanel
+      v-model:open="storyboardOpen"
+      :workspace-name="activeWorkspaceName ?? ''"
+      :project="storyboardProject"
+    />
+
     <Teleport to="body">
       <div
         v-if="contextMenu"
@@ -1075,11 +1100,22 @@ function toError(cause: unknown): string {
   background: #e6f4ff;
 }
 
-.ws-name {
+.ws-text {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ws-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ws-size {
+  font-size: 11px;
+  color: rgba(0, 0, 0, 0.45);
 }
 
 .ws-actions {
@@ -1148,7 +1184,7 @@ function toError(cause: unknown): string {
 
 .project-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 16px;
 }
 

@@ -3,14 +3,14 @@ use crate::copy;
 use crate::error::AppError;
 use crate::library;
 use crate::models::{
-    self, AppStateDto, CopyTaskDto, ProjectDto, ProjectTemplateDto, SwitchTaskDto,
+    self, AppStateDto, CopyTaskDto, ProjectDto, ProjectTemplateDto, StoryboardDto, SwitchTaskDto,
     WorkspaceContentDto, WorkspaceDto,
 };
 use crate::templates;
 use crate::transfer;
 use crate::validate;
 use std::path::PathBuf;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
@@ -119,6 +119,43 @@ pub fn rename_project(
     let (_, config) = load_initialized_config(&app)?;
     let root = library_root(&config)?;
     library::rename_project(&root, &workspace_name, &old_name, &new_name)
+}
+
+#[tauri::command]
+pub fn list_project_cards(
+    app: AppHandle,
+    workspace_name: String,
+    project_name: String,
+) -> Result<StoryboardDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    let board = library::project_storyboard(&root, &workspace_name, &project_name)?;
+    // 只放开当前项目的图片目录，供 asset protocol 读取封面。
+    app.asset_protocol_scope()
+        .allow_directory(&board.project_path, true)
+        .map_err(|err| AppError::new("IO_ERROR", format!("注册图片目录失败：{err}")))?;
+    Ok(board)
+}
+
+#[tauri::command]
+pub fn save_card_prompt(
+    app: AppHandle,
+    workspace_name: String,
+    project_name: String,
+    scene_name: String,
+    card_name: String,
+    prompt: String,
+) -> Result<(), AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    library::save_card_prompt(
+        &root,
+        &workspace_name,
+        &project_name,
+        &scene_name,
+        &card_name,
+        &prompt,
+    )
 }
 
 #[tauri::command]

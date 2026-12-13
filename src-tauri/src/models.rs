@@ -9,6 +9,8 @@ pub const SCHEMA_VERSION: u32 = 2;
 pub struct WorkspaceDto {
     pub name: String,
     pub path: String,
+    pub file_count: u64,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,10 +93,40 @@ pub struct AppStateDto {
     pub last_workspace_name: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoryboardCardDto {
+    pub name: String,
+    pub path: String,
+    pub prompt: String,
+    pub cover_path: Option<String>,
+    pub file_count: u64,
+    pub modified_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoryboardSceneDto {
+    pub name: String,
+    pub path: String,
+    pub cards: Vec<StoryboardCardDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoryboardDto {
+    pub project_name: String,
+    pub project_path: String,
+    pub has_storyboard: bool,
+    pub scenes: Vec<StoryboardSceneDto>,
+}
+
 pub fn workspace_dto(root: &Path, name: &str) -> WorkspaceDto {
     WorkspaceDto {
         name: name.to_string(),
         path: root.join(name).to_string_lossy().to_string(),
+        file_count: 0,
+        size_bytes: 0,
     }
 }
 
@@ -133,5 +165,7 @@ mod tests {
         let workspace = workspace_dto(root, "工作区A");
         assert_eq!(workspace.name, "工作区A");
         assert!(workspace.path.ends_with("工作区A"));
+        assert_eq!(workspace.file_count, 0);
+        assert_eq!(workspace.size_bytes, 0);
     }
 }

@@ -1,5 +1,8 @@
 use crate::error::AppError;
-use crate::models::{self, ProjectDto, WorkspaceContentDto, WorkspaceDto};
+use crate::models::{
+    self, ProjectDto, StoryboardCardDto, StoryboardDto, StoryboardSceneDto, WorkspaceContentDto,
+    WorkspaceDto,
+};
 use crate::scan;
 use crate::templates;
 use crate::validate::validate_folder_name;
@@ -9,6 +12,13 @@ use std::time::UNIX_EPOCH;
 
 /// v0.5 ~ v0.9 的旧布局会在工作区下自动建这三类目录；迁移时只处理这三个名字。
 pub const LEGACY_TYPES: [&str; 3] = ["小说", "漫剧", "微信公众号"];
+
+/// 漫剧项目内的分镜根目录；场景为二级目录，卡片为三级目录。
+pub const STORYBOARD_DIR: &str = "分镜";
+/// 每张分镜卡片的提示词文件，应用只读写这个文件。
+pub const PROMPT_FILE: &str = "提示词.md";
+/// 卡片封面只认这些图片扩展名（不区分大小写）。
+const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 
 pub fn normalize_root(input: &str) -> Result<PathBuf, AppError> {
     let trimmed = input.trim();
@@ -41,7 +51,11 @@ pub fn list_workspaces(root: &Path) -> Result<Vec<WorkspaceDto>, AppError> {
         .into_iter()
         .map(|path| {
             let name = file_name(&path);
-            models::workspace_dto(root, &name)
+            let stat = scan::scan_tree(&path).unwrap_or_default();
+            let mut workspace = models::workspace_dto(root, &name);
+            workspace.file_count = stat.files;
+            workspace.size_bytes = stat.bytes;
+            workspace
         })
         .collect();
 
@@ -175,6 +189,100 @@ pub fn create_project(
     })
 }
 
+pub fn project_storyboard(
+    root: &Path,
+    raw_workspace: &str,
+    raw_project: &str,
+) -> Result<StoryboardDto, AppError> {
+    let workspace_name = validate_folder_name(raw_workspace)?;
+    let project_name = validate_folder_name(raw_project)?;
+    let project_path = root.join(&workspace_name).join(&project_name);
+
+    if !project_path.is_dir() {
+        return Err(AppError::new("PROJECT_NOT_FOUND", "项目不存在"));
+    }
+
+    let storyboard_path = project_path.join(STORYBOARD_DIR);
+    let has_storyboard = storyboard_path.is_dir();
+    let mut scenes = Vec::new();
+
+    if has_storyboard {
+        for scene_path in list_subdirs(&storyboard_path) {
+            let mut cards: Vec<StoryboardCardDto> = list_subdirs(&scene_path)
+                .into_iter()
+                .map(|card_path| {
+                    let stat = scan::scan_tree(&card_path).unwrap_or_default();
+                    StoryboardCardDto {
+                        name: file_name(&card_path),
+                        path: card_path.to_string_lossy().to_string(),
+                        prompt: fs::read_to_string(card_path.join(PROMPT_FILE))
+                            .unwrap_or_default(),
+                        cover_path: find_cover(&card_path)
+                            .map(|path| path.to_string_lossy().to_string()),
+                        file_count: stat.files,
+                        modified_at: modified_ms(&card_path),
+                    }
+                })
+                .collect();
+
+            cards.sort_by(|left, right| left.name.cmp(&right.name));
+            scenes.push(StoryboardSceneDto {
+                name: file_name(&scene_path),
+                path: scene_path.to_string_lossy().to_string(),
+                cards,
+            });
+        }
+
+        scenes.sort_by(|left, right| left.name.cmp(&right.name));
+    }
+
+    Ok(StoryboardDto {
+        project_name,
+        project_path: project_path.to_string_lossy().to_string(),
+        has_storyboard,
+        scenes,
+    })
+}
+
+pub fn save_card_prompt(
+    root: &Path,
+    raw_workspace: &str,
+    raw_project: &str,
+    raw_scene: &str,
+    raw_card: &str,
+    prompt: &str,
+) -> Result<(), AppError> {
+    let workspace_name = validate_folder_name(raw_workspace)?;
+    let project_name = validate_folder_name(raw_project)?;
+    let scene_name = validate_folder_name(raw_scene)?;
+    let card_name = validate_folder_name(raw_card)?;
+    let card_path = root
+        .join(&workspace_name)
+        .join(&project_name)
+        .join(STORYBOARD_DIR)
+        .join(&scene_name)
+        .join(&card_name);
+
+    if !card_path.is_dir() {
+        return Err(AppError::new("CARD_NOT_FOUND", "分镜卡片不存在"));
+    }
+
+    let prompt_path = card_path.join(PROMPT_FILE);
+    let temp_path = card_path.join(format!("{PROMPT_FILE}.tmp"));
+    fs::write(&temp_path, prompt)
+        .map_err(|err| AppError::new("IO_ERROR", format!("保存提示词失败：{err}")))?;
+
+    if let Err(err) = fs::rename(&temp_path, &prompt_path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(AppError::new(
+            "IO_ERROR",
+            format!("保存提示词失败：{err}"),
+        ));
+    }
+
+    Ok(())
+}
+
 pub fn rename_project(
     root: &Path,
     raw_workspace: &str,
@@ -253,8 +361,35 @@ pub fn migrate_legacy_layout(
     workspace_content(root, &workspace_name)
 }
 
-fn unique_target(parent: &Path, name: &str) -> PathBuf {
-    let mut candidate = parent.join(name);
+/// 封面取卡片目录内第一张图片：先按名称找当前目录，再递归子目录。
+fn find_cover(dir: &Path) -> Option<PathBuf> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+
+    if let Some(image) = entries.iter().find(|path| is_image_file(path)) {
+        return Some(image.clone());
+    }
+
+    entries
+        .iter()
+        .filter(|path| path.is_dir())
+        .find_map(|path| find_cover(path))
+}
+
+fn is_image_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| IMAGE_EXTS.contains(&ext.to_lowercase().as_str()))
+            .unwrap_or(false)
+}
+
+fn unique_target(parent: &Path, name: &str) -> PathBuf {    let mut candidate = parent.join(name);
     let mut index = 2;
 
     while candidate.exists() {
@@ -331,6 +466,33 @@ mod tests {
     }
 
     #[test]
+    fn workspace_list_includes_file_stats() {
+        let dir = temp_root("workspace-stats");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        ensure_workspace(&dir, "空工作区").expect("workspace");
+        let stat_dir = dir.join("工作区A").join("项目A");
+        fs::create_dir_all(&stat_dir).expect("project");
+        fs::write(stat_dir.join("a.txt"), b"12345").expect("file a");
+        fs::write(stat_dir.join("b.txt"), b"123").expect("file b");
+
+        let workspaces = list_workspaces(&dir).expect("workspaces");
+        let filled = workspaces
+            .iter()
+            .find(|workspace| workspace.name == "工作区A")
+            .expect("workspace listed");
+        assert_eq!(filled.file_count, 2);
+        assert_eq!(filled.size_bytes, 8);
+
+        let empty = workspaces
+            .iter()
+            .find(|workspace| workspace.name == "空工作区")
+            .expect("workspace listed");
+        assert_eq!(empty.file_count, 0);
+        assert_eq!(empty.size_bytes, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn project_is_listed_directly_under_workspace() {
         let dir = temp_root("project");
         ensure_workspace(&dir, "工作区A").expect("workspace");
@@ -385,6 +547,125 @@ mod tests {
             .expect("project listed");
         assert_eq!(project.file_count, 2);
         assert_eq!(project.size_bytes, 8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storyboard_lists_scenes_and_cards() {
+        let dir = temp_root("storyboard");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "项目A", "comic").expect("project");
+        let card_path = dir
+            .join("工作区A")
+            .join("项目A")
+            .join(STORYBOARD_DIR)
+            .join("01-场景")
+            .join("S01-01-镜头");
+        fs::create_dir_all(&card_path).expect("card");
+        fs::write(card_path.join(PROMPT_FILE), "雨夜屋顶，远景").expect("prompt");
+        fs::write(card_path.join("画面.png"), b"x").expect("image");
+
+        let board = project_storyboard(&dir, "工作区A", "项目A").expect("board");
+        assert!(board.has_storyboard);
+        assert_eq!(board.project_name, "项目A");
+        assert_eq!(board.scenes.len(), 1);
+        assert_eq!(board.scenes[0].name, "01-场景");
+        assert_eq!(board.scenes[0].cards.len(), 1);
+        let card = &board.scenes[0].cards[0];
+        assert_eq!(card.name, "S01-01-镜头");
+        assert_eq!(card.prompt, "雨夜屋顶，远景");
+        assert_eq!(card.file_count, 2);
+        assert!(
+            card.cover_path
+                .as_deref()
+                .is_some_and(|path| path.ends_with("画面.png")),
+            "封面应取卡片内第一张图片"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storyboard_card_without_image_has_no_cover() {
+        let dir = temp_root("storyboard-no-cover");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "项目A", "comic").expect("project");
+        let card_path = dir
+            .join("工作区A")
+            .join("项目A")
+            .join(STORYBOARD_DIR)
+            .join("01-场景")
+            .join("S01-01-镜头");
+        fs::create_dir_all(&card_path).expect("card");
+        fs::write(card_path.join(PROMPT_FILE), "只有提示词").expect("prompt");
+
+        let board = project_storyboard(&dir, "工作区A", "项目A").expect("board");
+        let card = &board.scenes[0].cards[0];
+        assert!(card.cover_path.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storyboard_without_directory_is_empty() {
+        let dir = temp_root("storyboard-empty");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "项目A", "blank").expect("project");
+
+        let board = project_storyboard(&dir, "工作区A", "项目A").expect("board");
+        assert!(!board.has_storyboard);
+        assert!(board.scenes.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_card_prompt_writes_file() {
+        let dir = temp_root("save-prompt");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "项目A", "comic").expect("project");
+        let card_path = dir
+            .join("工作区A")
+            .join("项目A")
+            .join(STORYBOARD_DIR)
+            .join("01-场景")
+            .join("S01-01-镜头");
+        fs::create_dir_all(&card_path).expect("card");
+
+        save_card_prompt(&dir, "工作区A", "项目A", "01-场景", "S01-01-镜头", "第一版提示词")
+            .expect("save");
+        assert_eq!(
+            fs::read_to_string(card_path.join(PROMPT_FILE)).expect("prompt"),
+            "第一版提示词"
+        );
+
+        save_card_prompt(&dir, "工作区A", "项目A", "01-场景", "S01-01-镜头", "")
+            .expect("overwrite");
+        assert_eq!(
+            fs::read_to_string(card_path.join(PROMPT_FILE)).expect("prompt"),
+            ""
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_card_prompt_rejects_missing_card() {
+        let dir = temp_root("save-prompt-missing");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "项目A", "comic").expect("project");
+
+        let error = save_card_prompt(&dir, "工作区A", "项目A", "01-场景", "不存在", "x")
+            .expect_err("missing card");
+        assert_eq!(error.code, "CARD_NOT_FOUND");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_card_prompt_rejects_invalid_name() {
+        let dir = temp_root("save-prompt-invalid");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "项目A", "comic").expect("project");
+
+        let error = save_card_prompt(&dir, "工作区A", "项目A", "../逃逸", "镜头", "x")
+            .expect_err("invalid name");
+        assert_eq!(error.code, "INVALID_NAME");
         let _ = fs::remove_dir_all(&dir);
     }
 

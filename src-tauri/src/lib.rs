@@ -23,6 +23,8 @@ pub fn run() {
             commands::list_workspace_content,
             commands::create_project,
             commands::rename_project,
+            commands::list_project_cards,
+            commands::save_card_prompt,
             commands::open_directory,
             commands::list_project_templates,
             commands::migrate_legacy_layout,

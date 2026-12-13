@@ -4,6 +4,7 @@ import type {
   CopyTaskDto,
   ProjectDto,
   ProjectTemplateDto,
+  StoryboardDto,
   SwitchMode,
   SwitchTaskDto,
   WorkspaceContentDto,
@@ -55,6 +56,32 @@ export function renameProject(
     workspaceName,
     oldName,
     newName,
+  });
+}
+
+export function listProjectCards(
+  workspaceName: string,
+  projectName: string,
+): Promise<StoryboardDto> {
+  return invoke<StoryboardDto>("list_project_cards", {
+    workspaceName,
+    projectName,
+  });
+}
+
+export function saveCardPrompt(
+  workspaceName: string,
+  projectName: string,
+  sceneName: string,
+  cardName: string,
+  prompt: string,
+): Promise<void> {
+  return invoke<void>("save_card_prompt", {
+    workspaceName,
+    projectName,
+    sceneName,
+    cardName,
+    prompt,
   });
 }
 
