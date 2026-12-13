@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
 import { storeToRefs } from "pinia";
 import zhCN from "ant-design-vue/es/locale/zh_CN";
 import dayjs from "dayjs";
@@ -17,7 +17,25 @@ const forceSetup = ref(false);
 
 onMounted(() => {
   void store.load();
+  document.addEventListener("contextmenu", onContextMenu);
 });
+
+onUnmounted(() => {
+  document.removeEventListener("contextmenu", onContextMenu);
+});
+
+// 屏蔽 WebView 默认右键菜单（返回 / 另存为 / 打印 / 检查等）；
+// 输入框与已选中文本保留系统默认菜单，便于复制粘贴。
+function onContextMenu(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest("input, textarea, [contenteditable='true']")) {
+    return;
+  }
+  if (window.getSelection()?.toString()) {
+    return;
+  }
+  event.preventDefault();
+}
 
 function retry() {
   void store.load();

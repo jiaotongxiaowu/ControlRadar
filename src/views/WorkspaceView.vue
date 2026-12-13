@@ -53,6 +53,8 @@ const projectRenameNew = ref("");
 const projectRenameError = ref<string | null>(null);
 const projectRenameSubmitting = ref(false);
 
+const contextMenu = ref<{ x: number; y: number } | null>(null);
+
 const templateDescription = computed(
   () =>
     templates.value.find((template) => template.id === projectTemplate.value)
@@ -112,6 +114,38 @@ async function refresh() {
 async function reloadProjects() {
   if (activeWorkspaceName.value) {
     await projects.load(activeWorkspaceName.value);
+  }
+}
+
+function onContentContextMenu(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  if (
+    target?.closest(
+      ".project-card, .ant-empty, .ant-alert, .content-head, button, a, input, textarea",
+    )
+  ) {
+    contextMenu.value = null;
+    return;
+  }
+
+  contextMenu.value = {
+    x: Math.min(event.clientX, window.innerWidth - 160),
+    y: Math.min(event.clientY, window.innerHeight - 48),
+  };
+}
+
+function closeContextMenu() {
+  contextMenu.value = null;
+}
+
+function reloadFromContextMenu() {
+  contextMenu.value = null;
+  void refresh();
+}
+
+function onContextMenuKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    closeContextMenu();
   }
 }
 
@@ -287,6 +321,9 @@ let unlistenCopy: UnlistenFn | null = null;
 let unlistenTransfer: UnlistenFn | null = null;
 
 onMounted(async () => {
+  document.addEventListener("click", closeContextMenu);
+  document.addEventListener("keydown", onContextMenuKeydown);
+
   try {
     templates.value = await listProjectTemplates();
   } catch {
@@ -326,6 +363,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  document.removeEventListener("click", closeContextMenu);
+  document.removeEventListener("keydown", onContextMenuKeydown);
   unlistenCopy?.();
   unlistenTransfer?.();
   unlistenCopy = null;
@@ -597,7 +636,7 @@ function toError(cause: unknown): string {
         </a-empty>
       </a-layout-sider>
 
-      <a-layout-content class="workspace-content">
+      <a-layout-content class="workspace-content" @contextmenu="onContentContextMenu">
         <template v-if="activeWorkspace">
           <div class="content-head">
             <div class="content-title">
@@ -919,6 +958,21 @@ function toError(cause: unknown): string {
         </div>
       </div>
     </a-modal>
+    <Teleport to="body">
+      <div
+        v-if="contextMenu"
+        class="context-menu"
+        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      >
+        <button
+          type="button"
+          class="context-menu-item"
+          @click="reloadFromContextMenu"
+        >
+          重新加载
+        </button>
+      </div>
+    </Teleport>
   </a-layout>
 </template>
 
@@ -1198,5 +1252,33 @@ function toError(cause: unknown): string {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 1050;
+  min-width: 140px;
+  padding: 4px;
+  background: #ffffff;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+}
+
+.context-menu-item {
+  display: flex;
+  width: 100%;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: rgba(0, 0, 0, 0.88);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.context-menu-item:hover {
+  background: rgba(0, 0, 0, 0.04);
 }
 </style>
