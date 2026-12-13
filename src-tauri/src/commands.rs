@@ -109,6 +109,18 @@ pub fn create_project(
 }
 
 #[tauri::command]
+pub fn rename_project(
+    app: AppHandle,
+    workspace_name: String,
+    old_name: String,
+    new_name: String,
+) -> Result<ProjectDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    library::rename_project(&root, &workspace_name, &old_name, &new_name)
+}
+
+#[tauri::command]
 pub fn list_project_templates() -> Vec<ProjectTemplateDto> {
     templates::all()
 }

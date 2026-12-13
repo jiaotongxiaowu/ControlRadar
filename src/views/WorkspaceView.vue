@@ -47,6 +47,12 @@ const projectError = ref<string | null>(null);
 const projectSubmitting = ref(false);
 const templates = ref<ProjectTemplateDto[]>([]);
 
+const projectRenameOpen = ref(false);
+const projectRenameOld = ref("");
+const projectRenameNew = ref("");
+const projectRenameError = ref<string | null>(null);
+const projectRenameSubmitting = ref(false);
+
 const templateDescription = computed(
   () =>
     templates.value.find((template) => template.id === projectTemplate.value)
@@ -405,6 +411,38 @@ async function submitRename() {
   }
 }
 
+function openProjectRenameModal(project: ProjectDto) {
+  projectRenameOld.value = project.name;
+  projectRenameNew.value = project.name;
+  projectRenameError.value = null;
+  projectRenameOpen.value = true;
+}
+
+async function submitProjectRename() {
+  const workspace = activeWorkspaceName.value;
+  if (!workspace) {
+    return;
+  }
+
+  const next = projectRenameNew.value.trim();
+  if (!next) {
+    projectRenameError.value = "请输入项目名称";
+    return;
+  }
+
+  projectRenameSubmitting.value = true;
+  projectRenameError.value = null;
+  try {
+    await projects.renameProject(workspace, projectRenameOld.value, next);
+    projectRenameOpen.value = false;
+    message.success("项目已重命名");
+  } catch (cause) {
+    projectRenameError.value = toError(cause);
+  } finally {
+    projectRenameSubmitting.value = false;
+  }
+}
+
 async function submitProject() {
   const workspace = activeWorkspaceName.value;
   if (!workspace) {
@@ -628,6 +666,14 @@ function toError(cause: unknown): string {
                     type="text"
                     size="small"
                     :disabled="projects.copying"
+                    @click="openProjectRenameModal(project)"
+                  >
+                    重命名
+                  </a-button>
+                  <a-button
+                    type="text"
+                    size="small"
+                    :disabled="projects.copying"
                     @click="startCopy(project)"
                   >
                     复制
@@ -700,6 +746,31 @@ function toError(cause: unknown): string {
         </a-form-item>
         <a-typography-text type="secondary">
           会重命名磁盘上的工作区文件夹，里面的项目不受影响。
+        </a-typography-text>
+      </a-form>
+    </a-modal>
+
+    <a-modal
+      v-model:open="projectRenameOpen"
+      title="重命名项目"
+      ok-text="保存"
+      cancel-text="取消"
+      :confirm-loading="projectRenameSubmitting"
+      @ok="submitProjectRename"
+    >
+      <a-form layout="vertical">
+        <a-form-item
+          label="项目名称"
+          :validate-status="projectRenameError ? 'error' : undefined"
+          :help="projectRenameError"
+        >
+          <a-input
+            v-model:value="projectRenameNew"
+            @press-enter="submitProjectRename"
+          />
+        </a-form-item>
+        <a-typography-text type="secondary">
+          会重命名磁盘上的项目文件夹，里面的文件不受影响。
         </a-typography-text>
       </a-form>
     </a-modal>

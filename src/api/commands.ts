@@ -46,6 +46,18 @@ export function createProject(
   });
 }
 
+export function renameProject(
+  workspaceName: string,
+  oldName: string,
+  newName: string,
+): Promise<ProjectDto> {
+  return invoke<ProjectDto>("rename_project", {
+    workspaceName,
+    oldName,
+    newName,
+  });
+}
+
 export function migrateLegacyLayout(
   workspaceName: string,
 ): Promise<WorkspaceContentDto> {

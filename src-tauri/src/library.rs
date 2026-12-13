@@ -175,6 +175,47 @@ pub fn create_project(
     })
 }
 
+pub fn rename_project(
+    root: &Path,
+    raw_workspace: &str,
+    raw_old: &str,
+    raw_new: &str,
+) -> Result<ProjectDto, AppError> {
+    let workspace_name = validate_folder_name(raw_workspace)?;
+    let old_name = validate_folder_name(raw_old)?;
+    let new_name = validate_folder_name(raw_new)?;
+    let workspace_path = root.join(&workspace_name);
+
+    if !workspace_path.is_dir() {
+        return Err(AppError::new("WORKSPACE_NOT_FOUND", "工作区不存在"));
+    }
+
+    let source = workspace_path.join(&old_name);
+    if !source.is_dir() {
+        return Err(AppError::new("PROJECT_NOT_FOUND", "项目不存在"));
+    }
+
+    let target = workspace_path.join(&new_name);
+    if old_name != new_name {
+        if target.exists() {
+            return Err(AppError::new("ALREADY_EXISTS", "同名项目已存在"));
+        }
+
+        fs::rename(&source, &target)
+            .map_err(|err| AppError::new("IO_ERROR", format!("重命名项目失败：{err}")))?;
+    }
+
+    let stat = scan::scan_tree(&target).unwrap_or_default();
+
+    Ok(ProjectDto {
+        name: new_name,
+        path: target.to_string_lossy().to_string(),
+        modified_at: modified_ms(&target),
+        file_count: stat.files,
+        size_bytes: stat.bytes,
+    })
+}
+
 pub fn migrate_legacy_layout(
     root: &Path,
     raw_workspace: &str,
@@ -429,6 +470,45 @@ mod tests {
 
         let error = rename_workspace(&dir, "工作区A", "工作区B").expect_err("duplicate");
         assert_eq!(error.code, "ALREADY_EXISTS");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_project_moves_directory() {
+        let dir = temp_root("rename-project");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "项目A", "novel").expect("project");
+        let workspace_path = dir.join("工作区A");
+
+        let renamed = rename_project(&dir, "工作区A", "项目A", "项目B").expect("rename");
+        assert_eq!(renamed.name, "项目B");
+        assert!(workspace_path.join("项目B").join("大纲.md").is_file());
+        assert!(!workspace_path.join("项目A").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_project_rejects_duplicate() {
+        let dir = temp_root("rename-project-dup");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "项目A", "blank").expect("project");
+        create_project(&dir, "工作区A", "项目B", "blank").expect("project");
+
+        let error =
+            rename_project(&dir, "工作区A", "项目A", "项目B").expect_err("duplicate");
+        assert_eq!(error.code, "ALREADY_EXISTS");
+        assert!(dir.join("工作区A").join("项目A").is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_project_rejects_missing() {
+        let dir = temp_root("rename-project-missing");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+
+        let error =
+            rename_project(&dir, "工作区A", "不存在", "新名字").expect_err("missing");
+        assert_eq!(error.code, "PROJECT_NOT_FOUND");
         let _ = fs::remove_dir_all(&dir);
     }
 

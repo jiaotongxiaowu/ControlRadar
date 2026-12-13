@@ -6,6 +6,7 @@ import {
   createProject as createProjectApi,
   listWorkspaceContent,
   migrateLegacyLayout,
+  renameProject as renameProjectApi,
 } from "../api/commands";
 import { toErrorMessage } from "../api/errors";
 
@@ -50,6 +51,21 @@ export const useProjectsStore = defineStore("projects", () => {
     error.value = null;
     try {
       await createProjectApi(workspaceName, projectName, template);
+      await load(workspaceName);
+    } catch (cause) {
+      error.value = toErrorMessage(cause);
+      throw cause;
+    }
+  }
+
+  async function renameProject(
+    workspaceName: string,
+    oldName: string,
+    newName: string,
+  ) {
+    error.value = null;
+    try {
+      await renameProjectApi(workspaceName, oldName, newName);
       await load(workspaceName);
     } catch (cause) {
       error.value = toErrorMessage(cause);
@@ -120,6 +136,7 @@ export const useProjectsStore = defineStore("projects", () => {
     reset,
     load,
     createProject,
+    renameProject,
     migrateLegacy,
     copyProject,
     applyCopyProgress,
