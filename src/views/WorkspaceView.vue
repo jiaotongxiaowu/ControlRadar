@@ -158,16 +158,16 @@ const copyStatus = computed<"active" | "success" | "exception">(() => {
 async function openProject(project: ProjectDto) {
   try {
     await openDirectory(project.path);
-  } catch {
-    message.error("打开项目失败");
+  } catch (cause) {
+    message.error(`打开项目失败：${toError(cause)}`);
   }
 }
 
 async function revealProject(project: ProjectDto) {
   try {
     await revealPath(project.path);
-  } catch {
-    message.error("定位项目失败");
+  } catch (cause) {
+    message.error(`定位项目失败：${toError(cause)}`);
   }
 }
 
@@ -379,8 +379,8 @@ async function openProjectFromWorkspace(workspaceName: string) {
 async function openWorkspaceFolder(workspace: WorkspaceDto) {
   try {
     await openDirectory(workspace.path);
-  } catch {
-    message.error("打开工作区失败");
+  } catch (cause) {
+    message.error(`打开工作区失败：${toError(cause)}`);
   }
 }
 

@@ -11,6 +11,7 @@ use crate::transfer;
 use crate::validate;
 use std::path::PathBuf;
 use tauri::AppHandle;
+use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
 pub fn get_app_state(app: AppHandle) -> Result<AppStateDto, AppError> {
@@ -118,6 +119,13 @@ pub fn rename_project(
     let (_, config) = load_initialized_config(&app)?;
     let root = library_root(&config)?;
     library::rename_project(&root, &workspace_name, &old_name, &new_name)
+}
+
+#[tauri::command]
+pub fn open_directory(app: AppHandle, path: String) -> Result<(), AppError> {
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|err| AppError::new("IO_ERROR", format!("打开目录失败：{err}")))
 }
 
 #[tauri::command]
