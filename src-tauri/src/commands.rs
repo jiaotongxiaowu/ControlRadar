@@ -1,7 +1,12 @@
 use crate::config;
+use crate::copy;
 use crate::error::AppError;
 use crate::library;
-use crate::models::{self, AppStateDto, ProjectDto, WorkspaceContentDto, WorkspaceDto};
+use crate::models::{
+    self, AppStateDto, CopyTaskDto, ProjectDto, SwitchTaskDto, WorkspaceContentDto, WorkspaceDto,
+};
+use crate::transfer;
+use crate::validate;
 use std::path::PathBuf;
 use tauri::AppHandle;
 
@@ -90,6 +95,80 @@ pub fn create_project(
     let (_, config) = load_initialized_config(&app)?;
     let root = library_root(&config)?;
     library::create_project(&root, &workspace_name, &type_name, &project_name)
+}
+
+#[tauri::command]
+pub fn copy_project(
+    app: AppHandle,
+    guard: tauri::State<'_, copy::CopyGuard>,
+    workspace_name: String,
+    type_name: String,
+    project_name: String,
+) -> Result<CopyTaskDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+
+    let workspace = validate::validate_folder_name(&workspace_name)?;
+    let type_folder = validate::validate_folder_name(&type_name)?;
+    let source_name = validate::validate_folder_name(&project_name)?;
+
+    let type_path = root.join(&workspace).join(&type_folder);
+    if !type_path.is_dir() {
+        return Err(AppError::new("TYPE_NOT_FOUND", "项目类型不存在"));
+    }
+
+    let source_path = type_path.join(&source_name);
+    if !source_path.is_dir() {
+        return Err(AppError::new("PROJECT_NOT_FOUND", "项目不存在"));
+    }
+
+    let target_name = copy::copy_target_name(&type_path, &source_name)?;
+    let target_path = type_path.join(&target_name);
+    copy::ensure_path_len(&target_path)?;
+
+    let task = copy::CopyTask {
+        task_id: copy::next_task_id(),
+        source_name,
+        target_name,
+        source_path,
+        target_path,
+    };
+
+    guard.try_start(&task.task_id)?;
+    let dto = task.to_dto();
+
+    let handle = app.clone();
+    std::thread::spawn(move || copy::run_copy_task(handle, task));
+
+    Ok(dto)
+}
+
+#[tauri::command]
+pub fn switch_library(
+    app: AppHandle,
+    guard: tauri::State<'_, copy::CopyGuard>,
+    target_root: String,
+    mode: String,
+) -> Result<SwitchTaskDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let current_root = library_root(&config)?;
+    let target = library::normalize_root(&target_root)?;
+    let switch_mode = transfer::SwitchMode::parse(&mode)?;
+    transfer::validate_target(&current_root, &target)?;
+
+    let task = transfer::SwitchTask {
+        task_id: copy::next_task_id(),
+        target_root: target,
+        mode: switch_mode,
+    };
+
+    guard.try_start(&task.task_id)?;
+    let dto = task.to_dto();
+
+    let handle = app.clone();
+    std::thread::spawn(move || transfer::run_switch_task(handle, current_root, task));
+
+    Ok(dto)
 }
 
 #[tauri::command]

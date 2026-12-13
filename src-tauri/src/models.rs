@@ -28,6 +28,52 @@ pub struct ProjectDto {
     pub project_type: String,
     pub path: String,
     pub modified_at: u64,
+    pub file_count: u64,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyTaskDto {
+    pub task_id: String,
+    pub source_name: String,
+    pub target_name: String,
+    pub target_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyProgressDto {
+    pub task_id: String,
+    pub source_name: String,
+    pub target_name: String,
+    pub phase: String,
+    pub files_done: u64,
+    pub files_total: u64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub current_file: String,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchTaskDto {
+    pub task_id: String,
+    pub target_root: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferProgressDto {
+    pub phase: String,
+    pub files_done: u64,
+    pub files_total: u64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub current_file: String,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

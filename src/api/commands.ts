@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppStateDto, ProjectDto, WorkspaceContentDto } from "./types";
+import type {
+  AppStateDto,
+  CopyTaskDto,
+  ProjectDto,
+  SwitchMode,
+  SwitchTaskDto,
+  WorkspaceContentDto,
+} from "./types";
 
 export function getAppState(): Promise<AppStateDto> {
   return invoke<AppStateDto>("get_app_state");
@@ -43,4 +50,23 @@ export function createProject(
 
 export function setLastWorkspace(workspaceName: string): Promise<void> {
   return invoke<void>("set_last_workspace", { workspaceName });
+}
+
+export function copyProject(
+  workspaceName: string,
+  typeName: string,
+  projectName: string,
+): Promise<CopyTaskDto> {
+  return invoke<CopyTaskDto>("copy_project", {
+    workspaceName,
+    typeName,
+    projectName,
+  });
+}
+
+export function switchLibrary(
+  targetRoot: string,
+  mode: SwitchMode,
+): Promise<SwitchTaskDto> {
+  return invoke<SwitchTaskDto>("switch_library", { targetRoot, mode });
 }

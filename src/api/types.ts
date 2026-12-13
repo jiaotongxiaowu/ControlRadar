@@ -14,6 +14,8 @@ export interface ProjectDto {
   projectType: string;
   path: string;
   modifiedAt: number;
+  fileCount: number;
+  sizeBytes: number;
 }
 
 export interface WorkspaceContentDto {
@@ -28,4 +30,46 @@ export interface AppStateDto {
   libraryExists: boolean;
   workspaces: WorkspaceDto[];
   lastWorkspaceName: string | null;
+}
+
+export type CopyPhase = "scanning" | "copying" | "finished" | "failed";
+
+export interface CopyTaskDto {
+  taskId: string;
+  sourceName: string;
+  targetName: string;
+  targetPath: string;
+}
+
+export interface CopyProgressDto {
+  taskId: string;
+  sourceName: string;
+  targetName: string;
+  phase: CopyPhase;
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
+  currentFile: string;
+  message?: string;
+}
+
+export type TransferPhase = "scanning" | "copying" | "finished" | "failed";
+
+export type SwitchMode = "copy" | "move";
+
+export interface SwitchTaskDto {
+  taskId: string;
+  targetRoot: string;
+  mode: SwitchMode;
+}
+
+export interface TransferProgressDto {
+  phase: TransferPhase;
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
+  currentFile: string;
+  message?: string;
 }

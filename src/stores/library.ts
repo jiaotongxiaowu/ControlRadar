@@ -1,11 +1,12 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
-import type { AppStateDto } from "../api/types";
+import type { AppStateDto, SwitchMode, TransferProgressDto } from "../api/types";
 import {
   createWorkspace as createWorkspaceApi,
   getAppState,
   initLibrary,
   setLastWorkspace,
+  switchLibrary as switchLibraryApi,
 } from "../api/commands";
 import { toErrorMessage } from "../api/errors";
 
@@ -14,6 +15,8 @@ export const useLibraryStore = defineStore("library", () => {
   const loading = ref(true);
   const initializing = ref(false);
   const error = ref<string | null>(null);
+  const switching = ref(false);
+  const transferProgress = ref<TransferProgressDto | null>(null);
 
   const initialized = computed(() => appState.value?.initialized ?? false);
   const libraryExists = computed(() => appState.value?.libraryExists ?? false);
@@ -82,11 +85,51 @@ export const useLibraryStore = defineStore("library", () => {
     }
   }
 
+  async function switchLibrary(targetRoot: string, mode: SwitchMode) {
+    if (switching.value) {
+      return;
+    }
+
+    error.value = null;
+    switching.value = true;
+    // 占位先开进度窗：小库的事件可能早于 invoke 返回，invoke 之后不再写占位。
+    transferProgress.value = {
+      phase: "scanning",
+      filesDone: 0,
+      filesTotal: 0,
+      bytesDone: 0,
+      bytesTotal: 0,
+      currentFile: "",
+    };
+
+    try {
+      await switchLibraryApi(targetRoot, mode);
+    } catch (cause) {
+      switching.value = false;
+      transferProgress.value = null;
+      error.value = toErrorMessage(cause);
+      throw cause;
+    }
+  }
+
+  function applyTransferProgress(payload: TransferProgressDto) {
+    transferProgress.value = payload;
+    if (payload.phase === "finished" || payload.phase === "failed") {
+      switching.value = false;
+    }
+  }
+
+  function closeTransferProgress() {
+    transferProgress.value = null;
+  }
+
   return {
     appState,
     loading,
     initializing,
     error,
+    switching,
+    transferProgress,
     initialized,
     libraryExists,
     workspaces,
@@ -96,5 +139,8 @@ export const useLibraryStore = defineStore("library", () => {
     initialize,
     createWorkspace,
     selectWorkspace,
+    switchLibrary,
+    applyTransferProgress,
+    closeTransferProgress,
   };
 });

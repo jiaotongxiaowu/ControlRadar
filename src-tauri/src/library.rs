@@ -2,6 +2,7 @@ use crate::error::AppError;
 use crate::models::{
     self, ProjectDto, ProjectTypeDto, WorkspaceContentDto, WorkspaceDto, DEFAULT_TYPES,
 };
+use crate::scan;
 use crate::validate::validate_folder_name;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,11 +92,14 @@ pub fn workspace_content(
         let mut project_count = 0;
 
         for project_path in list_subdirs(&type_path) {
+            let stat = scan::scan_tree(&project_path).unwrap_or_default();
             projects.push(ProjectDto {
                 name: file_name(&project_path),
                 project_type: type_name.clone(),
                 path: project_path.to_string_lossy().to_string(),
                 modified_at: modified_ms(&project_path),
+                file_count: stat.files,
+                size_bytes: stat.bytes,
             });
             project_count += 1;
         }
@@ -180,6 +184,8 @@ pub fn create_project(
         project_type: type_name,
         path: project_path.to_string_lossy().to_string(),
         modified_at: modified_ms(&project_path),
+        file_count: 0,
+        size_bytes: 0,
     })
 }
 
@@ -263,8 +269,28 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_workspace_is_rejected() {
-        let dir = temp_root("duplicate");
+    fn project_stats_count_files_and_bytes() {
+        let dir = temp_root("stats");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        create_project(&dir, "工作区A", "小说", "项目A").expect("project");
+        let project_path = dir.join("工作区A").join("小说").join("项目A");
+        fs::create_dir_all(project_path.join("素材")).expect("sub dir");
+        fs::write(project_path.join("a.txt"), b"12345").expect("file a");
+        fs::write(project_path.join("素材").join("b.txt"), b"123").expect("file b");
+
+        let content = workspace_content(&dir, "工作区A").expect("content");
+        let project = content
+            .projects
+            .iter()
+            .find(|project| project.name == "项目A")
+            .expect("project listed");
+        assert_eq!(project.file_count, 2);
+        assert_eq!(project.size_bytes, 8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_workspace_is_rejected() {        let dir = temp_root("duplicate");
         ensure_workspace(&dir, "工作区A").expect("workspace");
         let error = ensure_workspace(&dir, "工作区A").expect_err("duplicate");
         assert_eq!(error.code, "ALREADY_EXISTS");

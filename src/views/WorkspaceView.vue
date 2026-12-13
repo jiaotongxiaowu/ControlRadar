@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { message } from "ant-design-vue";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import dayjs from "dayjs";
+import type { ProjectDto, SwitchMode } from "../api/types";
+import { listenCopyProgress, listenLibraryTransfer } from "../api/events";
+import { openDirectory, revealPath } from "../api/system";
 import { useLibraryStore } from "../stores/library";
 import { useProjectsStore } from "../stores/projects";
 
@@ -63,6 +68,21 @@ function formatTime(value: number) {
   return value ? dayjs(value).format("YYYY-MM-DD HH:mm") : "—";
 }
 
+function formatSize(bytes: number) {
+  if (!bytes) {
+    return "0 B";
+  }
+
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return index === 0 ? `${value} B` : `${value.toFixed(1)} ${units[index]}`;
+}
+
 async function onWorkspaceClick({ key }: { key: string | number }) {
   try {
     await library.selectWorkspace(String(key));
@@ -77,6 +97,223 @@ async function refresh() {
     await projects.load(activeWorkspaceName.value);
   }
 }
+
+async function reloadProjects() {
+  if (activeWorkspaceName.value) {
+    await projects.load(activeWorkspaceName.value);
+  }
+}
+
+const copyPhaseText = computed(() => {
+  switch (projects.copyProgress?.phase) {
+    case "scanning":
+      return "正在扫描文件…";
+    case "copying":
+      return "正在复制…";
+    case "finished":
+      return "复制完成";
+    case "failed":
+      return "复制失败";
+    default:
+      return "";
+  }
+});
+
+const copyPercent = computed(() => {
+  const progress = projects.copyProgress;
+  if (!progress) {
+    return 0;
+  }
+  if (progress.phase === "finished") {
+    return 100;
+  }
+  if (!progress.bytesTotal) {
+    return 0;
+  }
+  return Math.min(100, Math.floor((progress.bytesDone / progress.bytesTotal) * 100));
+});
+
+const copyStatus = computed<"active" | "success" | "exception">(() => {
+  const phase = projects.copyProgress?.phase;
+  if (phase === "failed") {
+    return "exception";
+  }
+  if (phase === "finished") {
+    return "success";
+  }
+  return "active";
+});
+
+async function openProject(project: ProjectDto) {
+  try {
+    await openDirectory(project.path);
+  } catch {
+    message.error("打开项目失败");
+  }
+}
+
+async function revealProject(project: ProjectDto) {
+  try {
+    await revealPath(project.path);
+  } catch {
+    message.error("定位项目失败");
+  }
+}
+
+async function startCopy(project: ProjectDto) {
+  const workspace = activeWorkspaceName.value;
+  if (!workspace) {
+    return;
+  }
+
+  try {
+    await projects.copyProject(workspace, project.projectType, project.name);
+  } catch {
+    // store 已记录错误，列表上方统一提示
+  }
+}
+
+const switchModalOpen = ref(false);
+const switchTarget = ref("");
+const switchMode = ref<SwitchMode>("copy");
+const switchConfirmed = ref(false);
+const switchError = ref<string | null>(null);
+
+const canSwitch = computed(() => {
+  if (!switchTarget.value || library.switching) {
+    return false;
+  }
+  return switchMode.value === "copy" || switchConfirmed.value;
+});
+
+const switchPhaseText = computed(() => {
+  switch (library.transferProgress?.phase) {
+    case "scanning":
+      return "正在扫描库内容…";
+    case "copying":
+      return "正在复制库内容…";
+    case "finished":
+      return "切换完成";
+    case "failed":
+      return "切换失败";
+    default:
+      return "";
+  }
+});
+
+const switchPercent = computed(() => {
+  const progress = library.transferProgress;
+  if (!progress) {
+    return 0;
+  }
+  if (progress.phase === "finished") {
+    return 100;
+  }
+  if (!progress.bytesTotal) {
+    return 0;
+  }
+  return Math.min(100, Math.floor((progress.bytesDone / progress.bytesTotal) * 100));
+});
+
+const switchStatus = computed<"active" | "success" | "exception">(() => {
+  const phase = library.transferProgress?.phase;
+  if (phase === "failed") {
+    return "exception";
+  }
+  if (phase === "finished") {
+    return "success";
+  }
+  return "active";
+});
+
+function openSwitchModal() {
+  switchTarget.value = "";
+  switchMode.value = "copy";
+  switchConfirmed.value = false;
+  switchError.value = null;
+  library.closeTransferProgress();
+  switchModalOpen.value = true;
+}
+
+function closeSwitchModal() {
+  if (library.switching) {
+    return;
+  }
+  switchModalOpen.value = false;
+  library.closeTransferProgress();
+}
+
+async function pickSwitchTarget() {
+  try {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "选择新的库目录",
+    });
+    if (typeof selected === "string") {
+      switchTarget.value = selected;
+      switchError.value = null;
+    }
+  } catch {
+    message.error("选择目录失败");
+  }
+}
+
+async function startSwitch() {
+  if (!canSwitch.value) {
+    return;
+  }
+
+  switchError.value = null;
+  try {
+    await library.switchLibrary(switchTarget.value, switchMode.value);
+  } catch (cause) {
+    switchError.value = toError(cause);
+  }
+}
+
+let unlistenCopy: UnlistenFn | null = null;
+let unlistenTransfer: UnlistenFn | null = null;
+
+onMounted(async () => {
+  unlistenCopy = await listenCopyProgress((payload) => {
+    projects.applyCopyProgress(payload);
+
+    if (payload.phase === "finished") {
+      message.success(`已复制为「${payload.targetName}」`);
+      projects.closeCopyProgress();
+      void reloadProjects();
+    } else if (payload.phase === "failed") {
+      message.error(payload.message ?? "复制失败");
+    }
+  });
+
+  unlistenTransfer = await listenLibraryTransfer(async (payload) => {
+    library.applyTransferProgress(payload);
+
+    if (payload.phase === "finished") {
+      switchModalOpen.value = false;
+      library.closeTransferProgress();
+      await library.load();
+      await reloadProjects();
+      if (payload.message) {
+        message.warning(payload.message);
+      } else {
+        message.success("已切换到新库");
+      }
+    } else if (payload.phase === "failed") {
+      switchError.value = payload.message ?? "切换库失败";
+      message.error(payload.message ?? "切换库失败");
+    }
+  });
+});
+
+onUnmounted(() => {
+  unlistenCopy?.();
+  unlistenTransfer?.();
+  unlistenCopy = null;
+  unlistenTransfer = null;
+});
 
 function openWorkspaceModal() {
   workspaceName.value = "";
@@ -194,6 +431,13 @@ function toError(cause: unknown): string {
         <span class="library-path" :title="library.appState?.libraryRoot ?? ''">
           库：{{ library.appState?.libraryRoot }}
         </span>
+        <a-button
+          size="small"
+          :disabled="library.switching || projects.copying"
+          @click="openSwitchModal"
+        >
+          切换库
+        </a-button>
         <a-button size="small" @click="refresh">刷新</a-button>
       </div>
     </a-layout-header>
@@ -278,9 +522,28 @@ function toError(cause: unknown): string {
                     <div class="project-meta">
                       修改于 {{ formatTime(project.modifiedAt) }}
                     </div>
+                    <div class="project-meta">
+                      {{ project.fileCount }} 个文件 · {{ formatSize(project.sizeBytes) }}
+                    </div>
                     <div class="project-path" :title="project.path">
                       {{ project.path }}
                     </div>
+                    <template #actions>
+                      <a-button type="text" size="small" @click="openProject(project)">
+                        打开
+                      </a-button>
+                      <a-button type="text" size="small" @click="revealProject(project)">
+                        定位
+                      </a-button>
+                      <a-button
+                        type="text"
+                        size="small"
+                        :disabled="projects.copying"
+                        @click="startCopy(project)"
+                      >
+                        复制
+                      </a-button>
+                    </template>
                   </a-card>
                 </div>
                 <a-empty v-else description="该类型下还没有项目">
@@ -394,6 +657,111 @@ function toError(cause: unknown): string {
           项目会创建为类型目录下的一个文件夹。
         </a-typography-text>
       </a-form>
+    </a-modal>
+
+    <a-modal
+      :open="switchModalOpen"
+      title="切换库"
+      :footer="null"
+      :closable="!library.switching"
+      :mask-closable="false"
+      centered
+    >
+      <div class="switch-body">
+        <div class="switch-line">
+          <span class="switch-label">当前库</span>
+          <span class="switch-value">{{ library.appState?.libraryRoot }}</span>
+        </div>
+        <div class="switch-line">
+          <span class="switch-label">目标目录</span>
+          <div class="switch-picker">
+            <a-input
+              v-model:value="switchTarget"
+              placeholder="请选择一个空目录，或直接粘贴路径"
+              :disabled="library.switching"
+            />
+            <a-button :disabled="library.switching" @click="pickSwitchTarget">
+              选择
+            </a-button>
+          </div>
+        </div>
+        <a-radio-group v-model:value="switchMode" :disabled="library.switching">
+          <a-radio value="copy">复制到新库（保留原库）</a-radio>
+          <a-radio value="move">迁移到新库（删除原库）</a-radio>
+        </a-radio-group>
+        <a-alert
+          v-if="switchMode === 'move'"
+          type="warning"
+          show-icon
+          message="迁移会在复制并校验通过、配置切换完成后删除原库目录，删除后无法恢复。"
+        />
+        <a-checkbox
+          v-if="switchMode === 'move'"
+          v-model:checked="switchConfirmed"
+          :disabled="library.switching"
+        >
+          我确认迁移完成后删除原库
+        </a-checkbox>
+        <a-alert v-if="switchError" type="error" :message="switchError" show-icon />
+        <div v-if="library.transferProgress" class="switch-progress">
+          <a-progress :percent="switchPercent" :status="switchStatus" />
+          <div class="switch-line">{{ switchPhaseText }}</div>
+          <div v-if="library.transferProgress.filesTotal" class="switch-line">
+            文件 {{ library.transferProgress.filesDone }} /
+            {{ library.transferProgress.filesTotal }}
+          </div>
+          <div class="switch-file" :title="library.transferProgress.currentFile">
+            {{ library.transferProgress.currentFile || "—" }}
+          </div>
+        </div>
+        <div class="switch-actions">
+          <a-button :disabled="library.switching" @click="closeSwitchModal">
+            取消
+          </a-button>
+          <a-button
+            type="primary"
+            :loading="library.switching"
+            :disabled="!canSwitch"
+            @click="startSwitch"
+          >
+            开始切换
+          </a-button>
+        </div>
+      </div>
+    </a-modal>
+
+    <a-modal
+      :open="!!projects.copyProgress"
+      title="复制项目"
+      :footer="null"
+      :closable="!projects.copying"
+      :mask-closable="false"
+      centered
+    >
+      <div v-if="projects.copyProgress" class="copy-body">
+        <a-progress :percent="copyPercent" :status="copyStatus" />
+        <div class="copy-line">{{ copyPhaseText }}</div>
+        <div v-if="projects.copyProgress.filesTotal" class="copy-line copy-meta">
+          文件 {{ projects.copyProgress.filesDone }} /
+          {{ projects.copyProgress.filesTotal }} · 目标「{{
+            projects.copyProgress.targetName
+          }}」
+        </div>
+        <div class="copy-line copy-file" :title="projects.copyProgress.currentFile">
+          {{ projects.copyProgress.currentFile || "—" }}
+        </div>
+        <a-alert
+          v-if="projects.copyProgress.message"
+          type="error"
+          :message="projects.copyProgress.message"
+          show-icon
+        />
+        <div class="copy-actions">
+          <a-button v-if="!projects.copying" @click="projects.closeCopyProgress">
+            关闭
+          </a-button>
+        </div>
+      </div>
     </a-modal>
   </a-layout>
 </template>
@@ -534,5 +902,85 @@ function toError(cause: unknown): string {
   text-align: center;
   background: #ffffff;
   border-top: 1px solid #f0f0f0;
+}
+
+.copy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.copy-line {
+  font-size: 13px;
+  color: rgba(0, 0, 0, 0.65);
+}
+
+.copy-meta {
+  color: rgba(0, 0, 0, 0.45);
+}
+
+.copy-file {
+  overflow: hidden;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.45);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.switch-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.switch-line {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  color: rgba(0, 0, 0, 0.65);
+}
+
+.switch-label {
+  flex: none;
+  width: 64px;
+  color: rgba(0, 0, 0, 0.45);
+}
+
+.switch-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switch-picker {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+}
+
+.switch-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.switch-file {
+  overflow: hidden;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.45);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switch-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 </style>
