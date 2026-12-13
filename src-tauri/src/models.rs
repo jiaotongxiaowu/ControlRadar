@@ -1,0 +1,99 @@
+use crate::config::AppConfig;
+use serde::Serialize;
+use std::path::Path;
+
+pub const SCHEMA_VERSION: u32 = 2;
+
+pub const DEFAULT_TYPES: [&str; 3] = ["小说", "漫剧", "微信公众号"];
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDto {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTypeDto {
+    pub name: String,
+    pub path: String,
+    pub project_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDto {
+    pub name: String,
+    pub project_type: String,
+    pub path: String,
+    pub modified_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceContentDto {
+    pub workspace: WorkspaceDto,
+    pub project_types: Vec<ProjectTypeDto>,
+    pub projects: Vec<ProjectDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStateDto {
+    pub initialized: bool,
+    pub library_root: Option<String>,
+    pub library_exists: bool,
+    pub workspaces: Vec<WorkspaceDto>,
+    pub last_workspace_name: Option<String>,
+}
+
+pub fn workspace_dto(root: &Path, name: &str) -> WorkspaceDto {
+    WorkspaceDto {
+        name: name.to_string(),
+        path: root.join(name).to_string_lossy().to_string(),
+    }
+}
+
+pub fn app_state(config: Option<&AppConfig>, workspaces: Vec<WorkspaceDto>) -> AppStateDto {
+    let library_root = config.and_then(|cfg| cfg.library_root.clone());
+    let library_exists = library_root
+        .as_deref()
+        .map(|root| Path::new(root).is_dir())
+        .unwrap_or(false);
+
+    AppStateDto {
+        initialized: library_root.is_some(),
+        library_root,
+        library_exists,
+        workspaces,
+        last_workspace_name: config.and_then(|cfg| cfg.last_workspace_name.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_types_are_fixed() {
+        assert_eq!(DEFAULT_TYPES, ["小说", "漫剧", "微信公众号"]);
+    }
+
+    #[test]
+    fn state_without_config_is_not_initialized() {
+        let state = app_state(None, Vec::new());
+        assert!(!state.initialized);
+        assert!(!state.library_exists);
+        assert!(state.workspaces.is_empty());
+        assert!(state.last_workspace_name.is_none());
+    }
+
+    #[test]
+    fn workspace_dto_uses_join_path() {
+        let root = Path::new("D:\\ControlRadar");
+        let workspace = workspace_dto(root, "工作区A");
+        assert_eq!(workspace.name, "工作区A");
+        assert!(workspace.path.ends_with("工作区A"));
+    }
+}
