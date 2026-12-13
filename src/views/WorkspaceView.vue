@@ -2,8 +2,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { Modal, message } from "ant-design-vue";
 import {
-  AppstoreOutlined,
-  ArrowLeftOutlined,
   EditOutlined,
   FolderOpenOutlined,
   PlusOutlined,
@@ -24,6 +22,8 @@ import { useLibraryStore } from "../stores/library";
 import { useProjectsStore } from "../stores/projects";
 import StoryboardPanel from "../components/StoryboardPanel.vue";
 import AssetLibraryView from "../components/AssetLibraryView.vue";
+import SearchView from "../components/SearchView.vue";
+import DownloadInboxView from "../components/DownloadInboxView.vue";
 
 const library = useLibraryStore();
 const projects = useProjectsStore();
@@ -62,8 +62,38 @@ const contextMenu = ref<{ x: number; y: number } | null>(null);
 const storyboardOpen = ref(false);
 const storyboardProject = ref<ProjectDto | null>(null);
 
-const activeView = ref<"projects" | "assets">("projects");
+const activeView = ref<"projects" | "assets" | "search" | "inbox">("projects");
 const assetViewRef = ref<InstanceType<typeof AssetLibraryView> | null>(null);
+const searchViewRef = ref<InstanceType<typeof SearchView> | null>(null);
+const inboxViewRef = ref<InstanceType<typeof DownloadInboxView> | null>(null);
+
+const allProjectNames = computed(() =>
+  allProjects.value.map((project) => project.name),
+);
+
+const viewOptions = computed(() => [
+  { label: "项目", value: "projects", disabled: !activeWorkspace.value },
+  { label: "资产库", value: "assets", disabled: !activeWorkspace.value },
+  { label: "下载", value: "inbox", disabled: false },
+  { label: "搜索", value: "search", disabled: false },
+]);
+
+const footerText = computed(() => {
+  switch (activeView.value) {
+    case "assets":
+      return "资产以磁盘目录为准";
+    case "search":
+      return "索引只写应用配置目录，不改库文件";
+    case "inbox":
+      return "下载收件箱只读系统下载目录";
+    default:
+      return "项目以磁盘目录为准";
+  }
+});
+
+function onGotoAssets() {
+  activeView.value = "assets";
+}
 
 const templateDescription = computed(
   () =>
@@ -116,6 +146,15 @@ async function onWorkspaceSelect(name: string) {
 }
 
 async function refresh() {
+  if (activeView.value === "search") {
+    await searchViewRef.value?.reloadIndex();
+    return;
+  }
+  if (activeView.value === "inbox") {
+    await inboxViewRef.value?.reload();
+    return;
+  }
+
   await library.load();
   if (activeWorkspaceName.value) {
     await projects.load(activeWorkspaceName.value);
@@ -125,8 +164,16 @@ async function refresh() {
   }
 }
 
-function toggleView() {
-  activeView.value = activeView.value === "projects" ? "assets" : "projects";
+function onViewChange(value: string | number) {
+  const next = String(value);
+  if (
+    next === "projects" ||
+    next === "assets" ||
+    next === "search" ||
+    next === "inbox"
+  ) {
+    activeView.value = next;
+  }
 }
 
 async function reloadProjects() {
@@ -139,7 +186,7 @@ function onContentContextMenu(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
   if (
     target?.closest(
-      ".project-card, .asset-card, .ant-empty, .ant-alert, .content-head, button, a, input, textarea",
+      ".project-card, .asset-card, .result-item, .inbox-row, .ant-empty, .ant-alert, .content-head, button, a, input, textarea",
     )
   ) {
     contextMenu.value = null;
@@ -160,6 +207,14 @@ function reloadFromContextMenu() {
   contextMenu.value = null;
   if (activeView.value === "assets") {
     void assetViewRef.value?.reload();
+    return;
+  }
+  if (activeView.value === "search") {
+    void searchViewRef.value?.reloadIndex();
+    return;
+  }
+  if (activeView.value === "inbox") {
+    void inboxViewRef.value?.reload();
     return;
   }
   void refresh();
@@ -587,13 +642,12 @@ function toError(cause: unknown): string {
         <span class="library-path" :title="library.appState?.libraryRoot ?? ''">
           库：{{ library.appState?.libraryRoot }}
         </span>
-        <a-button size="small" :disabled="!activeWorkspace" @click="toggleView">
-          <template #icon>
-            <ArrowLeftOutlined v-if="activeView === 'assets'" />
-            <AppstoreOutlined v-else />
-          </template>
-          {{ activeView === "assets" ? "返回项目" : "资产库" }}
-        </a-button>
+        <a-segmented
+          :value="activeView"
+          :options="viewOptions"
+          size="small"
+          @change="onViewChange"
+        />
         <a-button
           size="small"
           :disabled="library.switching || projects.copying"
@@ -680,6 +734,19 @@ function toError(cause: unknown): string {
           ref="assetViewRef"
           :workspace-name="activeWorkspace?.name ?? ''"
           :workspace-path="activeWorkspace?.path ?? ''"
+          :all-project-names="allProjectNames"
+        />
+
+        <DownloadInboxView
+          v-else-if="activeView === 'inbox'"
+          ref="inboxViewRef"
+          @goto-assets="onGotoAssets"
+        />
+
+        <SearchView
+          v-else-if="activeView === 'search'"
+          ref="searchViewRef"
+          :library-root="library.appState?.libraryRoot ?? ''"
         />
 
         <template v-else-if="activeWorkspace">
@@ -794,8 +861,7 @@ function toError(cause: unknown): string {
     </a-layout>
 
     <a-layout-footer class="workspace-footer">
-      {{ workspaces.length }} 个工作区 ·
-      {{ activeView === "assets" ? "资产以磁盘目录为准" : "项目以磁盘目录为准" }}
+      {{ workspaces.length }} 个工作区 · {{ footerText }}
     </a-layout-footer>
 
     <a-modal

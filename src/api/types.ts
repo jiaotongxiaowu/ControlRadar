@@ -23,6 +23,8 @@ export type AssetCategory = "角色" | "场景" | "音乐" | "人声";
 
 export type AssetSource = "shared" | "project";
 
+export type AssetKind = "document" | "folder" | "file";
+
 export interface AssetDto {
   name: string;
   path: string;
@@ -30,12 +32,14 @@ export interface AssetDto {
   source: AssetSource;
   projectName: string | null;
   dirName: string;
-  kind: "folder" | "file";
+  kind: AssetKind;
   fileCount: number;
   sizeBytes: number;
   modifiedAt: number;
   coverPath: string | null;
   isAudio: boolean;
+  excerpt: string;
+  imageCount: number;
 }
 
 export interface AssetLibraryDto {
@@ -46,6 +50,75 @@ export interface AssetLibraryDto {
   assets: AssetDto[];
   scannedProjects: number;
 }
+
+export interface AssetDocumentDto {
+  name: string;
+  path: string;
+  category: AssetCategory;
+  source: AssetSource;
+  projectName: string | null;
+  baseDir: string;
+  content: string;
+  modifiedAt: number;
+}
+
+export interface ImportImagesDto {
+  copied: string[];
+  imageDir: string;
+  markdown: string;
+}
+
+export type SearchMatch = "name" | "content" | "both";
+
+export interface SearchHitDto {
+  path: string;
+  fileName: string;
+  ext: string;
+  workspace: string;
+  projectName: string | null;
+  category: AssetCategory | null;
+  relPath: string;
+  sizeBytes: number;
+  modifiedAt: number;
+  snippet: string;
+  matchedIn: SearchMatch;
+}
+
+export interface SearchResultDto {
+  query: string;
+  hits: SearchHitDto[];
+  total: number;
+  indexedFiles: number;
+  indexedAt: number;
+}
+
+export interface IndexStatusDto {
+  indexedFiles: number;
+  indexedAt: number;
+}
+
+export interface DownloadFileDto {
+  name: string;
+  path: string;
+  ext: string;
+  sizeBytes: number;
+  modifiedAt: number;
+  isImage: boolean;
+  isAudio: boolean;
+}
+
+export interface DownloadInboxDto {
+  dir: string;
+  files: DownloadFileDto[];
+}
+
+export interface PasteResultDto {
+  targetDir: string;
+  copied: string[];
+  removed: string[];
+}
+
+export type PasteMode = "copy" | "cut";
 
 export interface StoryboardCardDto {
   name: string;

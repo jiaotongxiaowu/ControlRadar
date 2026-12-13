@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use crate::models::{
-    self, AssetDto, AssetLibraryDto, ProjectDto, StoryboardCardDto, StoryboardDto,
-    StoryboardSceneDto, WorkspaceContentDto, WorkspaceDto,
+    self, AssetDocumentDto, AssetDto, AssetLibraryDto, ImportImagesDto, ProjectDto,
+    StoryboardCardDto, StoryboardDto, StoryboardSceneDto, WorkspaceContentDto, WorkspaceDto,
 };
 use crate::scan;
 use crate::templates;
@@ -18,7 +18,7 @@ pub const STORYBOARD_DIR: &str = "分镜";
 /// 每张分镜卡片的提示词文件，应用只读写这个文件。
 pub const PROMPT_FILE: &str = "提示词.md";
 /// 卡片封面只认这些图片扩展名（不区分大小写）。
-const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+pub(crate) const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 /// 工作区下的共享资产目录名；该名字保留，不作为项目展示。
 pub const ASSET_ROOT_DIR: &str = "资产";
 /// 资产分类 → 目录名；每类首个为当前约定，其余为旧项目兼容名。
@@ -29,7 +29,13 @@ pub const ASSET_CATEGORIES: [(&str, &[&str]); 4] = [
     ("人声", &["人声", "配音"]),
 ];
 /// 可在资产页直接试听的音频扩展名（不区分大小写）。
-const AUDIO_EXTS: [&str; 6] = ["mp3", "wav", "flac", "aac", "ogg", "m4a"];
+pub(crate) const AUDIO_EXTS: [&str; 6] = ["mp3", "wav", "flac", "aac", "ogg", "m4a"];
+/// 分类目录下统一存放图片的子目录；文稿通过相对路径引用这些图片。
+pub const ASSET_IMAGE_DIR: &str = "image";
+/// 作为资产文稿的 Markdown 扩展名（不区分大小写）。
+const DOCUMENT_EXTS: [&str; 2] = ["md", "markdown"];
+/// 文稿卡片摘要的最大字符数。
+const EXCERPT_CHARS: usize = 90;
 
 pub fn normalize_root(input: &str) -> Result<PathBuf, AppError> {
     let trimmed = input.trim();
@@ -310,12 +316,125 @@ pub fn init_asset_dirs(root: &Path, raw_workspace: &str) -> Result<(), AppError>
     }
 
     for (_, dir_names) in ASSET_CATEGORIES {
-        let dir = workspace_path.join(ASSET_ROOT_DIR).join(dir_names[0]);
-        fs::create_dir_all(&dir)
+        let category_dir = workspace_path.join(ASSET_ROOT_DIR).join(dir_names[0]);
+        fs::create_dir_all(&category_dir)
             .map_err(|err| AppError::new("IO_ERROR", format!("创建资产目录失败：{err}")))?;
+        fs::create_dir_all(category_dir.join(ASSET_IMAGE_DIR))
+            .map_err(|err| AppError::new("IO_ERROR", format!("创建资产图片目录失败：{err}")))?;
     }
 
     Ok(())
+}
+
+pub fn read_asset_document(
+    root: &Path,
+    raw_workspace: &str,
+    document_path: &str,
+) -> Result<AssetDocumentDto, AppError> {
+    let workspace_name = validate_folder_name(raw_workspace)?;
+    let workspace_path = root.join(&workspace_name);
+
+    if !workspace_path.is_dir() {
+        return Err(AppError::new("WORKSPACE_NOT_FOUND", "工作区不存在"));
+    }
+
+    let path = resolve_in_workspace(&workspace_path, document_path)?;
+    if !is_document_file(&path) {
+        return Err(AppError::new("INVALID_PATH", "只能打开 Markdown 文稿"));
+    }
+
+    let content = fs::read_to_string(&path)
+        .map_err(|err| AppError::new("IO_ERROR", format!("读取文稿失败：{err}")))?;
+    let (category, source, project_name) = describe_asset_path(&workspace_path, &path);
+    let base_dir = path
+        .parent()
+        .map(display_path)
+        .unwrap_or_default();
+
+    Ok(AssetDocumentDto {
+        name: document_stem(&path),
+        path: display_path(&path),
+        category,
+        source,
+        project_name,
+        base_dir,
+        content,
+        modified_at: modified_ms(&path),
+    })
+}
+
+/// 把选中的图片复制到文稿所在分类的 image 目录，按 `<文稿名>-NN.ext` 重新命名。
+/// 只复制、不移动原文件，也不会改动已有图片。
+pub fn import_asset_images(
+    root: &Path,
+    raw_workspace: &str,
+    document_path: &str,
+    sources: &[String],
+) -> Result<ImportImagesDto, AppError> {
+    let workspace_name = validate_folder_name(raw_workspace)?;
+    let workspace_path = root.join(&workspace_name);
+
+    if !workspace_path.is_dir() {
+        return Err(AppError::new("WORKSPACE_NOT_FOUND", "工作区不存在"));
+    }
+
+    let document = resolve_in_workspace(&workspace_path, document_path)?;
+    if !is_document_file(&document) {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "只能给 Markdown 文稿导入图片",
+        ));
+    }
+
+    let category_dir = document
+        .parent()
+        .ok_or_else(|| AppError::new("INVALID_PATH", "文稿路径无效"))?;
+    let stem = document_stem(&document);
+    let image_dir = category_dir.join(ASSET_IMAGE_DIR);
+    fs::create_dir_all(&image_dir)
+        .map_err(|err| AppError::new("IO_ERROR", format!("创建图片目录失败：{err}")))?;
+
+    let mut next = next_image_index(&image_dir, &stem);
+    let mut copied = Vec::new();
+    let mut markdown_lines = Vec::new();
+
+    for source in sources {
+        let source_path = PathBuf::from(source);
+        if !source_path.is_file() {
+            continue;
+        }
+        let Some(ext) = image_ext(&source_path) else {
+            continue;
+        };
+
+        let mut target = image_dir.join(format!("{stem}-{next:02}.{ext}"));
+        while target.exists() {
+            next += 1;
+            target = image_dir.join(format!("{stem}-{next:02}.{ext}"));
+        }
+
+        fs::copy(&source_path, &target)
+            .map_err(|err| AppError::new("IO_ERROR", format!("复制图片失败：{err}")))?;
+        markdown_lines.push(format!(
+            "![]({ASSET_IMAGE_DIR}/{})",
+            file_name(&target)
+        ));
+        copied.push(display_path(&target));
+        next += 1;
+    }
+
+    if copied.is_empty() {
+        return Err(AppError::new(
+            "NO_IMAGES",
+            "没有可导入的图片；支持 png / jpg / jpeg / webp / gif / bmp",
+        ));
+    }
+
+    Ok(ImportImagesDto {
+        copied,
+        image_dir: display_path(&image_dir),
+        markdown: markdown_lines.join("\n"),
+    })
 }
 
 fn collect_category_assets(
@@ -344,6 +463,7 @@ fn collect_assets(
         return;
     };
 
+    let image_dir = dir.join(ASSET_IMAGE_DIR);
     let mut paths: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -355,9 +475,36 @@ fn collect_assets(
         if name.is_empty() {
             continue;
         }
+        // 分类下的 image 目录只承载文稿配图，不单独成卡片。
+        if name == ASSET_IMAGE_DIR && path.is_dir() {
+            continue;
+        }
         let Ok(metadata) = path.metadata() else {
             continue;
         };
+
+        if metadata.is_file() && is_document_file(&path) {
+            let stem = document_stem(&path);
+            let content = read_document_text(&path);
+            let cover = document_cover(&path, &content, &image_dir, &stem);
+            out.push(AssetDto {
+                name: stem.clone(),
+                path: path.to_string_lossy().to_string(),
+                category: category.to_string(),
+                source: source.to_string(),
+                project_name: project_name.map(str::to_string),
+                dir_name: dir_name.to_string(),
+                kind: "document".to_string(),
+                file_count: 1,
+                size_bytes: metadata.len(),
+                modified_at: modified_ms(&path),
+                cover_path: cover.map(|cover| cover.to_string_lossy().to_string()),
+                is_audio: false,
+                excerpt: document_excerpt(&content),
+                image_count: count_document_images(&image_dir, &stem),
+            });
+            continue;
+        }
 
         let is_dir = metadata.is_dir();
         let stat = if is_dir {
@@ -389,7 +536,303 @@ fn collect_assets(
             modified_at: modified_ms(&path),
             cover_path: cover.map(|cover| cover.to_string_lossy().to_string()),
             is_audio: !is_dir && is_audio_file(&path),
+            excerpt: String::new(),
+            image_count: 0,
         });
+    }
+}
+
+fn is_document_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| DOCUMENT_EXTS.contains(&ext.to_lowercase().as_str()))
+            .unwrap_or(false)
+}
+
+fn document_stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| file_name(path))
+}
+
+fn image_ext(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_lowercase())
+        .filter(|ext| IMAGE_EXTS.contains(&ext.as_str()))
+}
+
+fn read_document_text(path: &Path) -> String {
+    const MAX_BYTES: u64 = 512 * 1024;
+    if path.metadata().map(|meta| meta.len()).unwrap_or(0) > MAX_BYTES {
+        return String::new();
+    }
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+/// 封面优先取文稿内引用的第一张本地图片，其次取 image 目录下按命名归属该文稿的首图。
+fn document_cover(
+    document: &Path,
+    content: &str,
+    image_dir: &Path,
+    stem: &str,
+) -> Option<PathBuf> {
+    if let Some(raw) = first_markdown_image(content)
+        && let Some(image) = resolve_image_path(document, &raw)
+    {
+        return Some(image);
+    }
+
+    let mut names: Vec<PathBuf> = fs::read_dir(image_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| is_image_file(path) && file_name(path).starts_with(&format!("{stem}-")))
+        .collect();
+    names.sort();
+    names.into_iter().next()
+}
+
+fn resolve_image_path(document: &Path, raw: &str) -> Option<PathBuf> {
+    let base = document.parent()?;
+    let normalized = raw.replace('\\', "/");
+    let relative = normalized.trim_start_matches("./");
+
+    let direct = base.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+    if direct.is_file() {
+        return Some(direct);
+    }
+
+    // 文稿只写文件名时，回退到分类 image 目录里找。
+    let in_image_dir = base
+        .join(ASSET_IMAGE_DIR)
+        .join(relative.rsplit('/').next().unwrap_or(relative));
+    if in_image_dir.is_file() {
+        return Some(in_image_dir);
+    }
+
+    None
+}
+
+fn first_markdown_image(content: &str) -> Option<String> {
+    let mut rest = content;
+    while let Some(start) = rest.find("![") {
+        let after = &rest[start + 2..];
+        let Some(mid) = after.find("](") else {
+            rest = after;
+            continue;
+        };
+        let target = &after[mid + 2..];
+        let Some(end) = target.find(')') else {
+            rest = target;
+            continue;
+        };
+
+        let raw = target[..end].trim();
+        let path = raw
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|ch| ch == '<' || ch == '>');
+        if !path.is_empty() && !is_remote_url(path) {
+            return Some(path.to_string());
+        }
+        rest = &target[end..];
+    }
+    None
+}
+
+fn is_remote_url(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    ["http://", "https://", "data:", "file:"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// image 目录下按 `<文稿名>-NN.ext` 归属该文稿的图片数量。
+fn count_document_images(image_dir: &Path, stem: &str) -> u64 {
+    let prefix = format!("{stem}-");
+    fs::read_dir(image_dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| is_image_file(path) && file_name(path).starts_with(&prefix))
+                .count() as u64
+        })
+        .unwrap_or(0)
+}
+
+/// 下一个可用序号：取 image 目录里已有 `<文稿名>-NN` 的最大值 +1。
+fn next_image_index(image_dir: &Path, stem: &str) -> u32 {
+    let prefix = format!("{stem}-");
+    let mut max = 0;
+    if let Ok(entries) = fs::read_dir(image_dir) {
+        for entry in entries.filter_map(Result::ok) {
+            let name = file_name(&entry.path());
+            let Some(rest) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            if let Ok(value) = digits.parse::<u32>() {
+                max = max.max(value);
+            }
+        }
+    }
+    max + 1
+}
+
+fn document_excerpt(content: &str) -> String {
+    let mut out = String::new();
+    let mut in_code = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code || trimmed.is_empty() || trimmed == "---" {
+            continue;
+        }
+
+        let cleaned = strip_markdown_line(trimmed);
+        let cleaned = cleaned.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(cleaned);
+        if out.chars().count() >= EXCERPT_CHARS {
+            break;
+        }
+    }
+
+    out.chars().take(EXCERPT_CHARS).collect()
+}
+
+fn strip_markdown_line(line: &str) -> String {
+    let trimmed = line.trim_start_matches(['#', '>', '-', '*', '+', ' ', '\t']);
+    let without_images = remove_markdown_images(trimmed);
+    let without_links = replace_markdown_links(&without_images);
+    without_links
+        .replace("**", "")
+        .replace("__", "")
+        .replace(['`', '*'], "")
+}
+
+fn remove_markdown_images(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+
+    while let Some(start) = rest.find("![") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        let Some(mid) = after.find("](") else {
+            return out;
+        };
+        let target = &after[mid + 2..];
+        let Some(end) = target.find(')') else {
+            return out;
+        };
+        rest = &target[end + 1..];
+    }
+
+    out.push_str(rest);
+    out
+}
+
+fn replace_markdown_links(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+
+    while let Some(start) = rest.find('[') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(mid) = after.find("](") else {
+            out.push('[');
+            out.push_str(after);
+            return out;
+        };
+        let target = &after[mid + 2..];
+        let Some(end) = target.find(')') else {
+            out.push('[');
+            out.push_str(after);
+            return out;
+        };
+        out.push_str(&after[..mid]);
+        rest = &target[end + 1..];
+    }
+
+    out.push_str(rest);
+    out
+}
+
+fn resolve_in_workspace(workspace: &Path, raw: &str) -> Result<PathBuf, AppError> {
+    let canonical_workspace = fs::canonicalize(workspace)
+        .map_err(|err| AppError::new("IO_ERROR", format!("读取工作区失败：{err}")))?;
+    let candidate = PathBuf::from(raw.trim());
+    if !candidate.is_absolute() {
+        return Err(AppError::new("INVALID_PATH", "请传入文件的绝对路径"));
+    }
+    let canonical = fs::canonicalize(&candidate)
+        .map_err(|_| AppError::new("INVALID_PATH", "文件不存在或已被移动"))?;
+
+    if !canonical.starts_with(&canonical_workspace) {
+        return Err(AppError::new("INVALID_PATH", "路径不在当前工作区内"));
+    }
+    if !canonical.is_file() {
+        return Err(AppError::new("INVALID_PATH", "目标不是文件"));
+    }
+
+    Ok(canonical)
+}
+
+/// canonicalize 在 Windows 上会带 `\\?\` 前缀，前端拼 asset 协议地址前必须去掉。
+pub(crate) fn display_path(path: &Path) -> String {
+    let text = path.to_string_lossy().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(stripped) => stripped.to_string(),
+        None => text,
+    }
+}
+
+/// 由工作区内的相对路径推断分类、来源与所属项目。
+fn describe_asset_path(
+    workspace: &Path,
+    path: &Path,
+) -> (String, String, Option<String>) {
+    // path 已规范化，工作区也要规范化后才能正确取相对路径。
+    let canonical_workspace =
+        fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let rel = path
+        .strip_prefix(&canonical_workspace)
+        .or_else(|_| path.strip_prefix(workspace))
+        .unwrap_or(path);
+    let segments: Vec<String> = rel
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_string())
+        .collect();
+
+    let mut category = String::new();
+    for (name, dir_names) in ASSET_CATEGORIES {
+        if segments
+            .iter()
+            .any(|segment| dir_names.contains(&segment.as_str()))
+        {
+            category = name.to_string();
+            break;
+        }
+    }
+
+    match segments.first() {
+        Some(first) if first == ASSET_ROOT_DIR => (category, "shared".to_string(), None),
+        Some(first) => (category, "project".to_string(), Some(first.clone())),
+        None => (category, "shared".to_string(), None),
     }
 }
 
@@ -1152,5 +1595,199 @@ mod tests {
         let root = normalize_root(&dir.to_string_lossy()).expect("absolute root");
         assert!(root.is_absolute());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn markdown_documents_become_asset_cards() {
+        let dir = temp_root("asset-documents");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        let category = dir.join("工作区A").join(ASSET_ROOT_DIR).join("角色");
+        let image_dir = category.join(ASSET_IMAGE_DIR);
+        fs::create_dir_all(&image_dir).expect("image dir");
+        fs::write(
+            category.join("人物.md"),
+            "# 人物\n\n![立绘](image/人物-01.png)\n\n少年，灰袍，寡言。",
+        )
+        .expect("doc");
+        fs::write(image_dir.join("人物-01.png"), b"img").expect("cover");
+        fs::write(image_dir.join("人物-02.png"), b"img").expect("extra");
+
+        let library = list_assets(&dir, "工作区A").expect("assets");
+        assert_eq!(library.assets.len(), 1, "image 目录不应单独成卡片");
+
+        let asset = &library.assets[0];
+        assert_eq!(asset.name, "人物");
+        assert_eq!(asset.kind, "document");
+        assert_eq!(asset.category, "角色");
+        assert_eq!(asset.source, "shared");
+        assert!(asset.project_name.is_none());
+        assert_eq!(asset.image_count, 2);
+        assert_eq!(asset.file_count, 1);
+        assert!(
+            asset
+                .cover_path
+                .as_deref()
+                .is_some_and(|path| path.ends_with("人物-01.png")),
+            "封面应取文稿内引用的图片"
+        );
+        assert!(asset.excerpt.contains("少年"));
+        assert!(!asset.excerpt.contains('#'), "摘要应去掉 Markdown 标记");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn document_cover_falls_back_to_named_images() {
+        let dir = temp_root("asset-cover-fallback");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        let category = dir.join("工作区A").join("项目A").join("场景");
+        let image_dir = category.join(ASSET_IMAGE_DIR);
+        fs::create_dir_all(&image_dir).expect("image dir");
+        fs::write(category.join("屋顶.md"), "# 屋顶\n\n雨夜。").expect("doc");
+        fs::write(image_dir.join("屋顶-02.png"), b"img").expect("second");
+        fs::write(image_dir.join("屋顶-01.png"), b"img").expect("first");
+        fs::write(image_dir.join("别处-01.png"), b"img").expect("other");
+
+        let library = list_assets(&dir, "工作区A").expect("assets");
+        let asset = &library.assets[0];
+        assert_eq!(asset.kind, "document");
+        assert_eq!(asset.project_name.as_deref(), Some("项目A"));
+        assert!(
+            asset
+                .cover_path
+                .as_deref()
+                .is_some_and(|path| path.ends_with("屋顶-01.png")),
+            "没有内嵌图片时按命名取首图"
+        );
+        assert_eq!(asset.image_count, 2, "只统计归属该文稿的图片");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_images_copies_and_renames_with_document_prefix() {
+        let dir = temp_root("asset-import-images");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        let category = dir.join("工作区A").join(ASSET_ROOT_DIR).join("角色");
+        fs::create_dir_all(&category).expect("category");
+        let document = category.join("人物.md");
+        fs::write(&document, "# 人物\n").expect("doc");
+
+        let source_dir = dir.join("素材");
+        fs::create_dir_all(&source_dir).expect("sources");
+        let first = source_dir.join("a.png");
+        let second = source_dir.join("b.JPG");
+        let ignored = source_dir.join("c.txt");
+        fs::write(&first, b"one").expect("a");
+        fs::write(&second, b"two").expect("b");
+        fs::write(&ignored, b"text").expect("c");
+
+        let result = import_asset_images(
+            &dir,
+            "工作区A",
+            &document.to_string_lossy(),
+            &[
+                first.to_string_lossy().to_string(),
+                second.to_string_lossy().to_string(),
+                ignored.to_string_lossy().to_string(),
+            ],
+        )
+        .expect("import");
+
+        let image_dir = category.join(ASSET_IMAGE_DIR);
+        assert_eq!(result.copied.len(), 2, "非图片文件应被忽略");
+        assert!(image_dir.join("人物-01.png").is_file());
+        assert!(image_dir.join("人物-02.jpg").is_file());
+        assert_eq!(
+            result.markdown,
+            "![](image/人物-01.png)\n![](image/人物-02.jpg)"
+        );
+        assert!(first.is_file(), "导入是复制，原文件保留");
+
+        let third = source_dir.join("d.png");
+        fs::write(&third, b"three").expect("d");
+        let again = import_asset_images(
+            &dir,
+            "工作区A",
+            &document.to_string_lossy(),
+            &[third.to_string_lossy().to_string()],
+        )
+        .expect("import again");
+        assert!(again.copied[0].ends_with("人物-03.png"), "续号不应覆盖已有图片");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_images_rejects_folder_target() {
+        let dir = temp_root("asset-import-folder");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        let category = dir.join("工作区A").join(ASSET_ROOT_DIR).join("角色");
+        fs::create_dir_all(category.join("小满")).expect("folder asset");
+        let image = dir.join("a.png");
+        fs::write(&image, b"one").expect("image");
+
+        let error = import_asset_images(
+            &dir,
+            "工作区A",
+            &category.join("小满").to_string_lossy(),
+            &[image.to_string_lossy().to_string()],
+        )
+        .expect_err("folder rejected");
+        assert_eq!(error.code, "INVALID_PATH");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_document_returns_content_and_rejects_outside_paths() {
+        let dir = temp_root("asset-read-document");
+        ensure_workspace(&dir, "工作区A").expect("workspace");
+        let category = dir.join("工作区A").join(ASSET_ROOT_DIR).join("角色");
+        fs::create_dir_all(&category).expect("category");
+        let document = category.join("人物.md");
+        fs::write(&document, "# 人物\n\n少年。").expect("doc");
+
+        let read = read_asset_document(&dir, "工作区A", &document.to_string_lossy())
+            .expect("read document");
+        assert_eq!(read.name, "人物");
+        assert_eq!(read.category, "角色");
+        assert_eq!(read.source, "shared");
+        assert!(read.base_dir.ends_with("角色"));
+        assert!(read.content.contains("少年。"));
+
+        let outside = dir.join("别处.md");
+        fs::write(&outside, "x").expect("outside");
+        let error = read_asset_document(&dir, "工作区A", &outside.to_string_lossy())
+            .expect_err("outside rejected");
+        assert_eq!(error.code, "INVALID_PATH");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn document_helpers_strip_markup() {
+        let content =
+            "```\n代码块\n```\n# 标题\n\n- **重点**：看 [参考](https://example.com)\n![图](image/a.png)\n正文";
+        let excerpt = document_excerpt(content);
+        assert!(excerpt.starts_with("标题"));
+        assert!(excerpt.contains("重点"));
+        assert!(excerpt.contains("参考"));
+        assert!(!excerpt.contains("代码块"));
+        assert!(!excerpt.contains("!["));
+
+        assert_eq!(
+            first_markdown_image("![立绘](image/人物-01.png)").as_deref(),
+            Some("image/人物-01.png")
+        );
+        assert!(first_markdown_image("![远程](https://example.com/a.png)").is_none());
+        assert!(first_markdown_image("没有图片").is_none());
+    }
+
+    #[test]
+    fn display_path_strips_windows_verbatim_prefix() {
+        assert_eq!(
+            display_path(Path::new(r"\\?\D:\workplace\漫剧\资产\角色")),
+            r"D:\workplace\漫剧\资产\角色"
+        );
+        assert_eq!(
+            display_path(Path::new(r"D:\workplace")),
+            r"D:\workplace"
+        );
     }
 }

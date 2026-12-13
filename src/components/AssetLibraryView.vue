@@ -5,35 +5,44 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   AppstoreOutlined,
   CustomerServiceOutlined,
+  FileTextOutlined,
   FolderOpenOutlined,
-  PauseCircleOutlined,
   PictureOutlined,
-  PlayCircleOutlined,
   SearchOutlined,
   SoundOutlined,
   UserOutlined,
 } from "@ant-design/icons-vue";
 import dayjs from "dayjs";
-import type { AssetCategory, AssetDto, AssetLibraryDto } from "../api/types";
-import { initAssetDirs, listAssets } from "../api/commands";
+import type { AssetCategory, AssetDto, AssetKind, AssetLibraryDto } from "../api/types";
+import { initAssetDirs, listAssets, pasteFiles } from "../api/commands";
 import { openDirectory } from "../api/system";
 import { toErrorMessage } from "../api/errors";
+import { useClipboardStore } from "../stores/clipboard";
+import AssetDocumentPanel from "./AssetDocumentPanel.vue";
+import AudioPlaylist from "./AudioPlaylist.vue";
 
 const props = defineProps<{
   workspaceName: string;
   workspacePath: string;
+  allProjectNames: string[];
 }>();
 
 const CATEGORY_ORDER: AssetCategory[] = ["角色", "场景", "音乐", "人声"];
 
 const categoryMeta: Record<
   AssetCategory,
-  { color: string; tint: string; icon: Component }
+  { color: string; icon: Component }
 > = {
-  角色: { color: "#d46b08", tint: "#fff7e6", icon: UserOutlined },
-  场景: { color: "#389e0d", tint: "#f6ffed", icon: PictureOutlined },
-  音乐: { color: "#531dab", tint: "#f9f0ff", icon: CustomerServiceOutlined },
-  人声: { color: "#096dd9", tint: "#e6f4ff", icon: SoundOutlined },
+  角色: { color: "#d46b08", icon: UserOutlined },
+  场景: { color: "#389e0d", icon: PictureOutlined },
+  音乐: { color: "#531dab", icon: CustomerServiceOutlined },
+  人声: { color: "#096dd9", icon: SoundOutlined },
+};
+
+const KIND_ORDER: Record<AssetKind, number> = {
+  document: 0,
+  folder: 1,
+  file: 2,
 };
 
 const library = ref<AssetLibraryDto | null>(null);
@@ -45,10 +54,22 @@ const keyword = ref("");
 const category = ref<AssetCategory | "all">("all");
 const source = ref("all");
 
-const audioRef = ref<HTMLAudioElement | null>(null);
-const playingPath = ref("");
+const docOpen = ref(false);
+const activeAsset = ref<AssetDto | null>(null);
+
+const clipboard = useClipboardStore();
+const playlistRef = ref<InstanceType<typeof AudioPlaylist> | null>(null);
+const pasteOpen = ref(false);
+const pasting = ref(false);
+const pasteCategory = ref<AssetCategory>("角色");
+const pasteIntoImage = ref(false);
+const pasteTarget = ref("shared");
 
 const assets = computed(() => library.value?.assets ?? []);
+
+const documentCount = computed(
+  () => assets.value.filter((asset) => asset.kind === "document").length,
+);
 
 const projectNames = computed(() => {
   const names = new Set<string>();
@@ -86,7 +107,7 @@ const searched = computed(() => {
     return sourceFiltered.value;
   }
   return sourceFiltered.value.filter((asset) =>
-    [asset.name, asset.category, asset.dirName, asset.projectName ?? ""]
+    [asset.name, asset.excerpt, asset.category, asset.dirName, asset.projectName ?? ""]
       .join(" ")
       .toLowerCase()
       .includes(query),
@@ -115,11 +136,17 @@ const tabs = computed(() => [
   })),
 ]);
 
-const visible = computed(() =>
-  category.value === "all"
-    ? searched.value
-    : searched.value.filter((asset) => asset.category === category.value),
-);
+const visible = computed(() => {
+  const list =
+    category.value === "all"
+      ? searched.value
+      : searched.value.filter((asset) => asset.category === category.value);
+
+  return [...list].sort((left, right) => {
+    const byKind = KIND_ORDER[left.kind] - KIND_ORDER[right.kind];
+    return byKind !== 0 ? byKind : left.name.localeCompare(right.name, "zh-CN");
+  });
+});
 
 const filtered = computed(
   () => keyword.value.trim() !== "" || source.value !== "all" || category.value !== "all",
@@ -143,7 +170,7 @@ async function load() {
 
   loading.value = true;
   error.value = null;
-  stopAudio();
+  playlistRef.value?.stop();
   try {
     library.value = await listAssets(props.workspaceName);
     if (!sourceOptions.value.some((option) => option.value === source.value)) {
@@ -184,11 +211,20 @@ function metaOf(name: AssetCategory) {
   return categoryMeta[name];
 }
 
-async function openAsset(asset: AssetDto) {
+function onCardClick(asset: AssetDto) {
+  if (asset.kind === "document") {
+    activeAsset.value = asset;
+    docOpen.value = true;
+    return;
+  }
+  void openAssetFolder(asset);
+}
+
+async function openAssetFolder(asset: AssetDto) {
   try {
     await openDirectory(folderOf(asset));
   } catch (cause) {
-    message.error(`打开资产失败：${toErrorMessage(cause)}`);
+    message.error(`打开目录失败：${toErrorMessage(cause)}`);
   }
 }
 
@@ -220,39 +256,78 @@ function folderOf(asset: AssetDto) {
   return index > 0 ? asset.path.slice(0, index) : asset.path;
 }
 
-function toggleAudio(asset: AssetDto) {
-  const element = audioRef.value;
-  if (!element) {
+const audioAssets = computed(() => visible.value.filter((asset) => asset.isAudio));
+const visualAssets = computed(() =>
+  visible.value.filter((asset) => !asset.isAudio),
+);
+
+function openPaste() {
+  if (!clipboard.active) {
+    return;
+  }
+  if (category.value !== "all") {
+    pasteCategory.value = category.value;
+  }
+  pasteOpen.value = true;
+}
+
+async function submitPaste() {
+  if (!clipboard.active || pasting.value) {
     return;
   }
 
-  if (playingPath.value === asset.path) {
-    stopAudio();
-    return;
-  }
+  const base =
+    pasteTarget.value === "shared"
+      ? `${props.workspacePath}\\资产`
+      : `${props.workspacePath}\\${pasteTarget.value}`;
+  const target = `${base}\\${pasteCategory.value}${
+    pasteIntoImage.value ? "\\image" : ""
+  }`;
 
-  element.src = convertFileSrc(asset.path);
-  playingPath.value = asset.path;
-  void element.play().catch(() => {
-    playingPath.value = "";
-    message.error("无法播放该音频");
-  });
+  pasting.value = true;
+  try {
+    const result = await pasteFiles(
+      props.workspaceName,
+      target,
+      clipboard.paths,
+      clipboard.mode ?? "copy",
+    );
+    const verb = result.removed.length ? "剪切" : "复制";
+    message.success(
+      `已${verb} ${result.copied.length} 个文件到「${pasteCategory.value}」`,
+    );
+    clipboard.clear();
+    pasteOpen.value = false;
+    await load();
+  } catch (cause) {
+    message.error(`粘贴失败：${toErrorMessage(cause)}`);
+  } finally {
+    pasting.value = false;
+  }
 }
 
-function stopAudio() {
-  const element = audioRef.value;
-  if (element) {
-    element.pause();
-    element.removeAttribute("src");
-  }
-  playingPath.value = "";
+function onDocumentChanged() {
+  void load();
 }
 
-function onAudioError() {
-  if (playingPath.value) {
-    message.error("音频播放失败");
+function sourceLabel(asset: AssetDto) {
+  return asset.source === "shared" ? "共享" : asset.projectName ?? "";
+}
+
+function cardIcon(asset: AssetDto) {
+  return asset.kind === "document"
+    ? FileTextOutlined
+    : metaOf(asset.category).icon;
+}
+
+function cardHint(asset: AssetDto) {
+  if (asset.kind === "document") {
+    return asset.imageCount ? `${asset.imageCount} 张图片` : "Markdown 文稿";
   }
-  playingPath.value = "";
+  if (asset.kind === "folder") {
+    return `${asset.fileCount} 个文件`;
+  }
+  return "打开所在目录";
 }
 
 function formatTime(value: number) {
@@ -274,7 +349,7 @@ function formatSize(bytes: number) {
   return index === 0 ? `${value} B` : `${value.toFixed(1)} ${units[index]}`;
 }
 
-onUnmounted(stopAudio);
+onUnmounted(() => playlistRef.value?.stop());
 
 defineExpose({ reload: load });
 </script>
@@ -285,10 +360,10 @@ defineExpose({ reload: load });
       <div class="asset-heading">
         <div class="asset-title-row">
           <a-typography-title :level="4" class="asset-title">资产库</a-typography-title>
-          <a-tag color="blue">漫剧</a-tag>
+          <a-tag color="blue">文稿</a-tag>
         </div>
         <span class="asset-sub">
-          {{ workspaceName }} · {{ assets.length }} 项资产 ·
+          {{ workspaceName }} · {{ assets.length }} 项资产（{{ documentCount }} 篇文稿） ·
           共享 + {{ library?.scannedProjects ?? 0 }} 个项目
         </span>
       </div>
@@ -297,7 +372,7 @@ defineExpose({ reload: load });
           v-model:value="keyword"
           class="asset-search"
           allow-clear
-          placeholder="搜索资产名、分类或项目"
+          placeholder="筛选资产名、正文或项目"
         >
           <template #prefix>
             <SearchOutlined class="asset-search-icon" />
@@ -308,6 +383,9 @@ defineExpose({ reload: load });
           class="asset-source"
           :options="sourceOptions"
         />
+        <a-button v-if="clipboard.active" type="primary" @click="openPaste">
+          粘贴 {{ clipboard.count }} 个（{{ clipboard.label }}）
+        </a-button>
         <a-button :loading="loading" @click="load">刷新</a-button>
       </div>
     </div>
@@ -346,12 +424,19 @@ defineExpose({ reload: load });
       <a-empty v-else-if="library && !assets.length">
         <template #description>
           <div class="asset-hint">
-            <p>还没有扫描到资产。按下面的结构放入素材，点「刷新」即可看到：</p>
+            <p>
+              还没有扫描到资产。每篇 Markdown 文稿就是一张卡片，图片统一放在分类下的
+              image 目录：
+            </p>
             <pre>工作区/
-├─ 资产/                # 共享资产，跨项目复用
-│  ├─ 角色/  场景/  音乐/  人声/
-└─ 项目名/              # 漫剧模板会自动建好
-   └─ 角色/  场景/  音乐/  人声/</pre>
+├─ 资产/
+│  ├─ 角色/
+│  │  ├─ 人物.md          # 一篇文稿 = 一张卡片
+│  │  └─ image/
+│  │     ├─ 人物-01.png   # 导入时按文稿名自动重命名
+│  │     └─ 人物-02.png
+│  ├─ 场景/  音乐/  人声/
+└─ 项目名/                 # 漫剧模板会自动建好同样结构</pre>
           </div>
         </template>
         <a-space>
@@ -372,91 +457,131 @@ defineExpose({ reload: load });
         <a-button v-else @click="category = 'all'">查看全部</a-button>
       </a-empty>
 
-      <div v-else class="asset-grid">
-        <a-card
-          v-for="asset in visible"
+      <template v-else>
+        <div v-if="audioAssets.length" class="audio-section">
+          <div class="audio-head">
+            <span class="audio-title">试听</span>
+            <span class="audio-sub">
+              {{ audioAssets.length }} 首 · 点任意一行播放，播完自动下一首
+            </span>
+          </div>
+          <AudioPlaylist ref="playlistRef" :assets="audioAssets" />
+        </div>
+
+        <div v-if="visualAssets.length" class="asset-gallery">
+        <article
+          v-for="asset in visualAssets"
           :key="asset.path"
-          size="small"
           class="asset-card"
-          :class="{ 'asset-card-playing': playingPath === asset.path }"
-          :body-style="{ padding: '10px' }"
+          :class="{ 'asset-card-document': asset.kind === 'document' }"
+          @click="onCardClick(asset)"
         >
-          <div
-            class="asset-cover"
-            :style="{ background: metaOf(asset.category).tint }"
-          >
-            <a-image
+          <div class="asset-cover">
+            <img
               v-if="asset.coverPath"
               class="asset-cover-img"
               :src="convertFileSrc(asset.coverPath)"
               :alt="asset.name"
-              :preview="{ mask: '查看大图' }"
+              loading="lazy"
             />
-            <button
-              v-else
-              type="button"
-              class="asset-cover-fallback"
-              @click="asset.isAudio ? toggleAudio(asset) : openAsset(asset)"
-            >
+            <div v-else class="asset-cover-empty">
               <component
-                :is="metaOf(asset.category).icon"
-                class="cover-icon"
+                :is="cardIcon(asset)"
+                class="asset-cover-icon"
                 :style="{ color: metaOf(asset.category).color }"
               />
-              <span v-if="asset.isAudio" class="cover-action">
-                <PauseCircleOutlined v-if="playingPath === asset.path" />
-                <PlayCircleOutlined v-else />
-                {{ playingPath === asset.path ? "停止" : "试听" }}
+            </div>
+            <span v-if="asset.kind === 'document'" class="asset-doc-badge">MD</span>
+          </div>
+
+          <div class="asset-body">
+            <div class="asset-name" :title="asset.name">{{ asset.name }}</div>
+            <div v-if="asset.excerpt" class="asset-excerpt" :title="asset.excerpt">
+              {{ asset.excerpt }}
+            </div>
+            <div class="asset-line">
+              <span
+                class="asset-dot"
+                :style="{ background: metaOf(asset.category).color }"
+              />
+              <span>{{ asset.category }}</span>
+              <span class="asset-sep">·</span>
+              <span class="asset-source-label" :title="sourceLabel(asset)">
+                <AppstoreOutlined v-if="asset.source === 'shared'" />
+                <FolderOpenOutlined v-else />
+                {{ sourceLabel(asset) }}
               </span>
-              <span v-else class="cover-action">
-                {{ asset.kind === "folder" ? "文件夹" : "文件" }}
-              </span>
-            </button>
+              <span class="asset-sep">·</span>
+              <span>{{ cardHint(asset) }}</span>
+            </div>
+            <div class="asset-meta">
+              {{ formatTime(asset.modifiedAt) }} ·
+              {{ formatSize(asset.sizeBytes) }}
+            </div>
           </div>
 
-          <div class="asset-name" :title="asset.name">{{ asset.name }}</div>
-
-          <div class="asset-line">
-            <span
-              class="asset-dot"
-              :style="{ background: metaOf(asset.category).color }"
-            />
-            <span>{{ asset.category }}</span>
-            <span class="asset-sep">·</span>
-            <span
-              class="asset-source-label"
-              :title="asset.source === 'shared' ? '工作区共享资产' : asset.projectName ?? ''"
-            >
-              <AppstoreOutlined v-if="asset.source === 'shared'" />
-              <FolderOpenOutlined v-else />
-              {{ asset.source === "shared" ? "共享" : asset.projectName }}
-            </span>
+          <div class="asset-actions" @click.stop>
+            <a-tooltip title="打开所在目录">
+              <a-button type="text" size="small" @click="openAssetFolder(asset)">
+                <template #icon><FolderOpenOutlined /></template>
+              </a-button>
+            </a-tooltip>
+            <a-tooltip title="复制路径">
+              <a-button type="text" size="small" @click="copyAssetPath(asset)">
+                复制路径
+              </a-button>
+            </a-tooltip>
           </div>
-
-          <div class="asset-meta">
-            {{ asset.fileCount }} 个文件 · {{ formatSize(asset.sizeBytes) }}
-          </div>
-          <div class="asset-meta">{{ formatTime(asset.modifiedAt) }}</div>
-
-          <div class="asset-actions">
-            <a-button type="text" size="small" @click="openAsset(asset)">
-              打开
-            </a-button>
-            <a-button type="text" size="small" @click="copyAssetPath(asset)">
-              复制路径
-            </a-button>
-          </div>
-        </a-card>
-      </div>
+        </article>
+        </div>
+      </template>
     </a-spin>
 
-    <audio
-      ref="audioRef"
-      preload="none"
-      class="asset-audio"
-      @ended="playingPath = ''"
-      @error="onAudioError"
+    <AssetDocumentPanel
+      v-model:open="docOpen"
+      :workspace-name="workspaceName"
+      :asset="activeAsset"
+      @changed="onDocumentChanged"
     />
+
+    <a-modal
+      v-model:open="pasteOpen"
+      title="粘贴到资产库"
+      ok-text="粘贴"
+      cancel-text="取消"
+      :confirm-loading="pasting"
+      @ok="submitPaste"
+    >
+      <a-form layout="vertical">
+        <a-form-item label="目标来源">
+          <a-select v-model:value="pasteTarget">
+            <a-select-option value="shared">共享资产</a-select-option>
+            <a-select-option
+              v-for="name in allProjectNames"
+              :key="name"
+              :value="name"
+            >
+              {{ name }}
+            </a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item label="分类">
+          <a-radio-group v-model:value="pasteCategory">
+            <a-radio v-for="name in CATEGORY_ORDER" :key="name" :value="name">
+              {{ name }}
+            </a-radio>
+          </a-radio-group>
+        </a-form-item>
+        <a-form-item>
+          <a-checkbox v-model:checked="pasteIntoImage">
+            放到 image/ 目录（作为文稿配图，不单独成卡片）
+          </a-checkbox>
+        </a-form-item>
+        <a-typography-text type="secondary">
+          来自下载收件箱：{{ clipboard.label }} {{ clipboard.count }} 个文件。复制会保留下载目录原文件；剪切会在粘贴成功后删除源文件。
+        </a-typography-text>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
@@ -574,14 +699,44 @@ defineExpose({ reload: load });
   margin-bottom: 0;
 }
 
-.asset-grid {
+.audio-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.audio-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.audio-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.75);
+}
+
+.audio-sub {
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.4);
+}
+
+.asset-gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+  gap: 16px;
 }
 
 .asset-card {
-  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #ffffff;
+  border: 1px solid #ebebeb;
+  border-radius: 10px;
+  cursor: pointer;
   transition:
     border-color 0.15s,
     box-shadow 0.15s;
@@ -589,11 +744,7 @@ defineExpose({ reload: load });
 
 .asset-card:hover {
   border-color: #d6e4ff;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
-}
-
-.asset-card-playing {
-  border-color: #1677ff;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.07);
 }
 
 .asset-cover {
@@ -601,72 +752,80 @@ defineExpose({ reload: load });
   display: flex;
   align-items: center;
   justify-content: center;
-  aspect-ratio: 4 / 3;
-  margin-bottom: 8px;
+  aspect-ratio: 16 / 10;
   overflow: hidden;
-  border-radius: 6px;
-}
-
-.asset-cover :deep(.ant-image) {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.asset-cover :deep(.ant-image-img) {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  background: #f5f5f5;
+  border-bottom: 1px solid #f5f5f5;
 }
 
 .asset-cover-img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.asset-cover-fallback {
+.asset-cover-empty {
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
   width: 100%;
   height: 100%;
-  color: rgba(0, 0, 0, 0.45);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
+  background: #f7f7f7;
 }
 
-.cover-icon {
-  font-size: 26px;
+.asset-cover-icon {
+  font-size: 34px;
+  opacity: 0.55;
 }
 
-.cover-action {
-  display: inline-flex;
-  align-items: center;
+.asset-doc-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.55);
+  background: rgba(255, 255, 255, 0.9);
+  border-radius: 4px;
+}
+
+.asset-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 4px;
-  font-size: 11px;
-  color: rgba(0, 0, 0, 0.45);
+  padding: 10px 12px 6px;
 }
 
 .asset-name {
   overflow: hidden;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: rgba(0, 0, 0, 0.88);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.asset-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.6;
+  color: rgba(0, 0, 0, 0.45);
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
 .asset-line {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 5px;
+  overflow: hidden;
   font-size: 12px;
   color: rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
 }
 
 .asset-dot {
@@ -683,26 +842,28 @@ defineExpose({ reload: load });
 .asset-source-label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .asset-meta {
-  margin-top: 2px;
-  overflow: hidden;
-  font-size: 12px;
-  color: rgba(0, 0, 0, 0.45);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 11px;
+  color: rgba(0, 0, 0, 0.35);
 }
 
 .asset-actions {
   display: flex;
-  gap: 4px;
-  margin-top: 6px;
-  margin-left: -8px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 0 8px 8px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.asset-card:hover .asset-actions {
+  opacity: 1;
 }
 
 .asset-hint {
@@ -721,9 +882,5 @@ defineExpose({ reload: load });
   line-height: 1.7;
   background: #fafafa;
   border-radius: 6px;
-}
-
-.asset-audio {
-  display: none;
 }
 </style>

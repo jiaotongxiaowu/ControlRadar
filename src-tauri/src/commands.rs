@@ -1,15 +1,18 @@
 use crate::config;
 use crate::copy;
 use crate::error::AppError;
+use crate::inbox;
+use crate::index;
 use crate::library;
 use crate::models::{
-    self, AppStateDto, AssetLibraryDto, CopyTaskDto, ProjectDto, ProjectTemplateDto, StoryboardDto,
-    SwitchTaskDto, WorkspaceContentDto, WorkspaceDto,
+    self, AppStateDto, AssetDocumentDto, AssetLibraryDto, CopyTaskDto, DownloadInboxDto,
+    ImportImagesDto, IndexStatusDto, PasteResultDto, ProjectDto, ProjectTemplateDto,
+    SearchResultDto, StoryboardDto, SwitchTaskDto, WorkspaceContentDto, WorkspaceDto,
 };
 use crate::templates;
 use crate::transfer;
 use crate::validate;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -157,6 +160,75 @@ pub fn init_asset_dirs(app: AppHandle, workspace_name: String) -> Result<(), App
 }
 
 #[tauri::command]
+pub fn read_asset_document(
+    app: AppHandle,
+    workspace_name: String,
+    path: String,
+) -> Result<AssetDocumentDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    let document = library::read_asset_document(&root, &workspace_name, &path)?;
+    allow_workspace_assets(&app, &root, &workspace_name)?;
+    Ok(document)
+}
+
+#[tauri::command]
+pub fn import_asset_images(
+    app: AppHandle,
+    workspace_name: String,
+    document_path: String,
+    sources: Vec<String>,
+) -> Result<ImportImagesDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    let result = library::import_asset_images(&root, &workspace_name, &document_path, &sources)?;
+    allow_workspace_assets(&app, &root, &workspace_name)?;
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn sync_search_index(app: AppHandle) -> Result<IndexStatusDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    index::sync(&index_db_path(&app)?, &root)
+}
+
+#[tauri::command]
+pub fn search_library(app: AppHandle, query: String) -> Result<SearchResultDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    index::search(&index_db_path(&app)?, &root, &query, None)
+}
+
+#[tauri::command]
+pub fn list_download_files(app: AppHandle) -> Result<DownloadInboxDto, AppError> {
+    inbox::list_files(&download_dir(&app)?)
+}
+
+#[tauri::command]
+pub fn paste_files(
+    app: AppHandle,
+    workspace_name: String,
+    target_dir: String,
+    sources: Vec<String>,
+    mode: String,
+) -> Result<PasteResultDto, AppError> {
+    let (_, config) = load_initialized_config(&app)?;
+    let root = library_root(&config)?;
+    let result = inbox::paste(
+        &root,
+        &download_dir(&app)?,
+        &workspace_name,
+        &target_dir,
+        &sources,
+        &mode,
+    )?;
+    // 粘贴后放开当前工作区，资产页刷新即可读到新素材。
+    allow_workspace_assets(&app, &root, &workspace_name)?;
+    Ok(result)
+}
+
+#[tauri::command]
 pub fn save_card_prompt(
     app: AppHandle,
     workspace_name: String,
@@ -291,6 +363,32 @@ fn load_initialized_config(
     let config = config::load_from(&path)?
         .ok_or_else(|| AppError::new("LIBRARY_MISSING", "库尚未初始化"))?;
     Ok((path, config))
+}
+
+/// 全文索引库放在应用配置目录，不写进用户库，避免污染业务目录。
+fn index_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("index.db"))
+        .map_err(|err| AppError::new("INDEX_ERROR", format!("无法定位索引目录：{err}")))
+}
+
+/// 下载收件箱固定读系统「下载」目录，不提供任意目录浏览。
+fn download_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
+    app.path()
+        .download_dir()
+        .map_err(|err| AppError::new("IO_ERROR", format!("无法定位下载目录：{err}")))
+}
+
+fn allow_workspace_assets(
+    app: &AppHandle,
+    root: &Path,
+    workspace_name: &str,
+) -> Result<(), AppError> {
+    let name = validate::validate_folder_name(workspace_name)?;
+    app.asset_protocol_scope()
+        .allow_directory(root.join(name), true)
+        .map_err(|err| AppError::new("IO_ERROR", format!("注册资产目录失败：{err}")))
 }
 
 fn library_root(config: &config::AppConfig) -> Result<PathBuf, AppError> {

@@ -102,12 +102,17 @@ pub struct AssetDto {
     pub source: String,
     pub project_name: Option<String>,
     pub dir_name: String,
+    /// document（Markdown 文稿）| folder（旧结构目录）| file（音频等单文件）
     pub kind: String,
     pub file_count: u64,
     pub size_bytes: u64,
     pub modified_at: u64,
     pub cover_path: Option<String>,
     pub is_audio: bool,
+    /// 文稿正文纯文本摘要，用于卡片与列表。
+    pub excerpt: String,
+    /// 该文稿在分类 image 目录下按命名规则归属的图片数量。
+    pub image_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +124,89 @@ pub struct AssetLibraryDto {
     pub has_shared: bool,
     pub assets: Vec<AssetDto>,
     pub scanned_projects: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetDocumentDto {
+    pub name: String,
+    pub path: String,
+    pub category: String,
+    pub source: String,
+    pub project_name: Option<String>,
+    /// 文稿所在目录；前端用它把 Markdown 里的相对图片路径解析成绝对路径。
+    pub base_dir: String,
+    pub content: String,
+    pub modified_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportImagesDto {
+    pub copied: Vec<String>,
+    pub image_dir: String,
+    /// 可直接追加到文稿末尾的 Markdown 图片引用。
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHitDto {
+    pub path: String,
+    pub file_name: String,
+    pub ext: String,
+    pub workspace: String,
+    pub project_name: Option<String>,
+    pub category: Option<String>,
+    pub rel_path: String,
+    pub size_bytes: u64,
+    pub modified_at: u64,
+    pub snippet: String,
+    pub matched_in: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResultDto {
+    pub query: String,
+    pub hits: Vec<SearchHitDto>,
+    pub total: u64,
+    pub indexed_files: u64,
+    pub indexed_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexStatusDto {
+    pub indexed_files: u64,
+    pub indexed_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadFileDto {
+    pub name: String,
+    pub path: String,
+    pub ext: String,
+    pub size_bytes: u64,
+    pub modified_at: u64,
+    pub is_image: bool,
+    pub is_audio: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadInboxDto {
+    pub dir: String,
+    pub files: Vec<DownloadFileDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasteResultDto {
+    pub target_dir: String,
+    pub copied: Vec<String>,
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,10 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppStateDto,
+  AssetDocumentDto,
   AssetLibraryDto,
   CopyTaskDto,
+  DownloadInboxDto,
+  ImportImagesDto,
+  IndexStatusDto,
+  PasteMode,
+  PasteResultDto,
   ProjectDto,
   ProjectTemplateDto,
+  SearchResultDto,
   StoryboardDto,
   SwitchMode,
   SwitchTaskDto,
@@ -92,6 +99,54 @@ export function listAssets(workspaceName: string): Promise<AssetLibraryDto> {
 
 export function initAssetDirs(workspaceName: string): Promise<void> {
   return invoke<void>("init_asset_dirs", { workspaceName });
+}
+
+export function readAssetDocument(
+  workspaceName: string,
+  path: string,
+): Promise<AssetDocumentDto> {
+  return invoke<AssetDocumentDto>("read_asset_document", {
+    workspaceName,
+    path,
+  });
+}
+
+export function importAssetImages(
+  workspaceName: string,
+  documentPath: string,
+  sources: string[],
+): Promise<ImportImagesDto> {
+  return invoke<ImportImagesDto>("import_asset_images", {
+    workspaceName,
+    documentPath,
+    sources,
+  });
+}
+
+export function syncSearchIndex(): Promise<IndexStatusDto> {
+  return invoke<IndexStatusDto>("sync_search_index");
+}
+
+export function searchLibrary(query: string): Promise<SearchResultDto> {
+  return invoke<SearchResultDto>("search_library", { query });
+}
+
+export function listDownloadFiles(): Promise<DownloadInboxDto> {
+  return invoke<DownloadInboxDto>("list_download_files");
+}
+
+export function pasteFiles(
+  workspaceName: string,
+  targetDir: string,
+  sources: string[],
+  mode: PasteMode,
+): Promise<PasteResultDto> {
+  return invoke<PasteResultDto>("paste_files", {
+    workspaceName,
+    targetDir,
+    sources,
+    mode,
+  });
 }
 
 export function migrateLegacyLayout(

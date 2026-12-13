@@ -2,6 +2,8 @@ mod commands;
 mod config;
 mod copy;
 mod error;
+mod inbox;
+mod index;
 mod library;
 mod models;
 mod scan;
@@ -27,6 +29,12 @@ pub fn run() {
             commands::save_card_prompt,
             commands::list_assets,
             commands::init_asset_dirs,
+            commands::read_asset_document,
+            commands::import_asset_images,
+            commands::sync_search_index,
+            commands::search_library,
+            commands::list_download_files,
+            commands::paste_files,
             commands::open_directory,
             commands::list_project_templates,
             commands::migrate_legacy_layout,
