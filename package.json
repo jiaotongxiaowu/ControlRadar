@@ -15,7 +15,6 @@
   "dependencies": {
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2",
-    "@tauri-apps/plugin-opener": "^2",
     "ant-design-vue": "^4.2.6",
     "dayjs": "^1.11.23",
     "pinia": "^4.1.0",

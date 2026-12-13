@@ -17,7 +17,7 @@ import type {
 } from "../api/types";
 import { listProjectTemplates } from "../api/commands";
 import { listenCopyProgress, listenLibraryTransfer } from "../api/events";
-import { openDirectory, revealPath } from "../api/system";
+import { openDirectory } from "../api/system";
 import { useLibraryStore } from "../stores/library";
 import { useProjectsStore } from "../stores/projects";
 
@@ -197,11 +197,12 @@ async function openProject(project: ProjectDto) {
   }
 }
 
-async function revealProject(project: ProjectDto) {
+async function copyProjectPath(project: ProjectDto) {
   try {
-    await revealPath(project.path);
+    await navigator.clipboard.writeText(project.path);
+    message.success("已复制项目路径");
   } catch (cause) {
-    message.error(`定位项目失败：${toError(cause)}`);
+    message.error(`复制路径失败：${toError(cause)}`);
   }
 }
 
@@ -698,8 +699,12 @@ function toError(cause: unknown): string {
                   <a-button type="text" size="small" @click="openProject(project)">
                     打开
                   </a-button>
-                  <a-button type="text" size="small" @click="revealProject(project)">
-                    定位
+                  <a-button
+                    type="text"
+                    size="small"
+                    @click="copyProjectPath(project)"
+                  >
+                    复制路径
                   </a-button>
                   <a-button
                     type="text"
